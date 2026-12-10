@@ -4,6 +4,12 @@ import { installLegacyFileDraft } from './legacy-compat.ts';
 import { parseConflictDraft } from '../../src/ui/conflictrecord.ts';
 import { draftKey, draftOf, openWithHooks, oversizedConflict, readyToSave, sharedKeys, snapshotOf, twoPages, typeUse, withdrawButton } from './conflict-helpers.ts';
 
+async function reloadAfterDraft(page: Page, quantity: string): Promise<void> {
+  await expect.poll(() => draftOf(page)).toContain(JSON.stringify(quantity));
+  await page.reload();
+  await waitForApp(page);
+}
+
 test('更新競合：未送信の入力を退避し、再読込後に最新記録と別に示し、照合結果を保存しても数量は変わらない', async ({ page, context }) => {
   const other = await twoPages(page, context);
   await typeUse(other);
@@ -254,8 +260,7 @@ test('更新競合：退避した元入力と内容の違う照合結果がす�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   const panel = other.locator('#conflict');
   const raw = await draftOf(other);
   await panel.getByLabel('元入力を控えた').check();
@@ -285,8 +290,7 @@ test('更新競合：照合結果の署名を計算している間に結果を�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   await other.evaluate(() => {
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     crypto.subtle.digest = async (...args: Parameters<typeof digest>) => { await new Promise(resolve => setTimeout(resolve, 600)); return digest(...args); };
@@ -322,8 +326,7 @@ test('更新競合：照合を確定した後の新しい入力も、続く別�
   const other = await twoPages(page, context);
   await typeUse(other, '7');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, '7');
   const panel = other.locator('#conflict');
   await resolveFirst(panel);
   // 確定済みの欄に出している記録は、一覧に二重に出さない。
@@ -386,8 +389,7 @@ test('更新競合：署名の計算中に「元入力を控えた」を外す�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   await other.evaluate(() => {
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     crypto.subtle.digest = async (...args: Parameters<typeof digest>) => { await new Promise(resolve => setTimeout(resolve, 600)); return digest(...args); };
@@ -449,8 +451,7 @@ test('更新競合：未解消の元入力があるあいだ、通常の初期�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   await expect(other.locator('#conflict')).toContainText('未解消');
   const shared = await sharedKeys(other);
   const draft = await draftOf(other);
@@ -532,8 +533,7 @@ test('更新競合：初期化で消えた確定済みの照合記録の表示�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   const panel = other.locator('#conflict');
   await resolveFirst(panel);
   const backup = await downloadVia(other, backupButton);
@@ -576,8 +576,7 @@ test('更新競合：復元したバックアップに、退避と同じ元入�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   const raw = await draftOf(other);
   const panel = other.locator('#conflict');
   await resolveFirst(panel);
@@ -784,8 +783,7 @@ test('更新競合：理由だけが長くて容量の上限を超えるとき�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   const panel = other.locator('#conflict');
   await readyToSave(panel, '理'.repeat(25000));
   await expect(panel).toContainText('容量の上限を超えるため、この照合結果は確定できません');
@@ -847,8 +845,7 @@ test('更新競合：照合結果の保存が保存先の容量不足で失敗�
   const other = await twoPages(page, context);
   await typeUse(other, ' 2.5');
   await recorded(page, 'move', { lot: 'p', location: 'T' }, '09:00');
-  await other.reload();
-  await waitForApp(other);
+  await reloadAfterDraft(other, ' 2.5');
   const panel = other.locator('#conflict');
   await readyToSave(panel, '容量不足の確認');
   // 容量に問題がなければ、記録なしの取下げは示さない。

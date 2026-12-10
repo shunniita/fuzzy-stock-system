@@ -19,8 +19,10 @@ export function replyText(r: Reply): string {
 }
 
 // 必要な数は数量の根拠を併記する。数が不明な場合は0と書かない。
+export const derivedBasisLabel = 'セットから算出';
+
 export function needQuantityText(q: NeedQuantity, unit: string): string {
-  const basis = basisLabel[q.basis as Basis];
+  const basis = q.basis === 'derived' ? derivedBasisLabel : basisLabel[q.basis];
   return q.value === null ? `数が不明（${basis}）` : `${q.value}${unit}（${basis}）`;
 }
 
@@ -168,7 +170,9 @@ const countText = (n: number | null, unit: string, none = '不明'): string => (
 export function shortageLinesText(view: ShortageView, unit: string): string[] {
   const { aux } = view;
   const lines = [
-    [`必要な数 ${countText(aux.required, unit)}`, `使用済み ${countText(aux.used, unit)}`, `在庫（未使用の総数） ${countText(aux.onHand, unit)}`, `使用可能 ${countText(aux.usable, unit)}`].join('／'),
+    [`必要な数 ${countText(aux.required, unit)}`,
+      ...((aux.removed ?? 0) > 0 ? [`使用（延べ） ${countText(aux.used, unit)}`, `取り外した不良 ${aux.removed}${unit}`, `正常に組み付いている ${countText(aux.assembled, unit)}`] : [`使用済み ${countText(aux.used, unit)}`]),
+      `在庫（未使用の総数） ${countText(aux.onHand, unit)}`, `使用可能 ${countText(aux.usable, unit)}`].join('／'),
   ];
   if (view.shortage === null) {
     lines.push(`不足 ${judgementText(view.judgement)}`, '分かる部分は上の数値（補助）。不足の判定には使わない');

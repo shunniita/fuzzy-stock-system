@@ -1,8 +1,8 @@
-import { createdAtOf, isUsable, openIssues, productionTallyOf, voidOf, type ProductionTally, type HoldReason, type Ledger, type Lot, type Project, type Stop } from './ledger.ts';
+import { assemblyOf, createdAtOf, isUsable, openIssues, productionTallyOf, voidOf, type ProductionTally, type HoldReason, type Ledger, type Lot, type Project, type Stop } from './ledger.ts';
 import { observe, quantityOf, subtract, sumQuantities, type Quantity } from './quantity.ts';
 import { quantityStepOf, type Masters } from './masters.ts';
 import { addScalar, positivePartMinus, subtractScalar, sumScalars, sumScalarsFinal, type Step } from './scalar.ts';
-import { allocatedToReceipt, checkDate, chronological, orderContradicts, isStaleRevision, needOfGroup, receiptStatusOf, receivedOf, requestProgressOf, sameProject, type DateText, type Supply } from './supply.ts';
+import { allocatedToReceipt, checkDate, chronological, orderContradicts, isStaleRevision, needOfGroup, observedBasis, receiptStatusOf, receivedOf, requestProgressOf, sameProject, type DateText, type Supply } from './supply.ts';
 import { templateNeedProgressesOf } from './template-needs-progress.ts';
 
 // 不足を求める単位。案件・用途・品目・単位ごとに独立に求める（別の案件・用途・共通・所属不明の現物や、違う単位を混ぜない）。
@@ -31,7 +31,8 @@ export type ShortageView = {
   shortfall: number | null;
   excludedShortage: number | null;
   excluded: ExcludedPart[];
-  aux: { required: number | null; used: number | null; usable: number | null; onHand: number | null };
+  // used は延べの使用。removed は取り外した不良（取り外しの記録とやり直し・修理の廃棄・回収）、assembled は正常に組み付いている数。
+  aux: { required: number | null; used: number | null; removed: number | null; assembled: number | null; usable: number | null; onHand: number | null };
   // 予備（取り分けた理由が spare だけのまとまり）の合計。根拠（だいたい・中身未確認・不明）を持つので、確定した数として扱わない。
   spare: Quantity;
   // 予備で賄える数 ＝ min(不足, 予備の数値部分)。不足が null、または予備に数値部分がなければ null。
@@ -66,20 +67,6 @@ function nonNegative(q: Quantity): Quantity {
   return q.kind === 'known' && q.numeric.value < 0 ? { ...q, numeric: { ...q.numeric, value: 0 } } : q;
 }
 
-// 使用実績は、未取消のすべての使用。applied は「その操作が親の数量を減らしたか」であって、使用が起きたかではない。
-// 数えたに含まれていた後入力、保留後に適用・閉じた使用は applied が偽のままだが、実際には使用済みで、手元の数量は
-// すでにその分が減っている。applied で絞ると、使用済みを再び要求して不足を過大にする（NEED-02b・AT-08）。
-function usedQuantity(ledger: Ledger, key: GroupKey, step: Step): Quantity {
-  const group = inGroup(key);
-  const used: Quantity[] = [];
-  for (const e of ledger.history) {
-    if (e.kind !== 'use') continue;
-    const lot = ledger.lots[e.lotId];
-    if (!lot || !group(lot) || voidOf(ledger, e.eventId)) continue;
-    used.push(quantityOf(observe(e.eventId, e.basis, e.value, step)));
-  }
-  return sumQuantities(used, step);
-}
 
 export function shortageOf(ledger: Ledger, supply: Supply, key: GroupKey): ShortageView {
   const lots = Object.values(ledger.lots).filter(inGroup(key));
@@ -88,9 +75,17 @@ export function shortageOf(ledger: Ledger, supply: Supply, key: GroupKey): Short
   const step = quantityStepOf(ledger.masters, key.item, key.unit);
   const onHand = sumQuantities(unused.map((l) => l.quantity), step);
   const usable = sumQuantities(unused.filter(isUsable).map((l) => l.quantity), step);
-  const used = usedQuantity(ledger, key, step);
+  // 使用実績は、未取消のすべての使用。applied は「その操作が親の数量を減らしたか」であって、使用が起きたかではない。
+  // 数えたに含まれていた後入力、保留後に適用・閉じた使用は applied が偽のままだが、実際には使用済みで、手元の数量は
+  // すでにその分が減っている。applied で絞ると、使用済みを再び要求して不足を過大にする（NEED-02b・AT-08）。
+  // 組み付けた後に外した不良は、正常に組み付いた数に入れない（p3-defect-removal）。
+  const assembly = assemblyOf(ledger, key);
+  const used = assembly.used;
+  // 数が不明の使用があるときは、分かっている分から取り外しを引く（外した不良を正常に組み付いている数に数えない）。
+  const assembledQ: Quantity = used.kind === 'known' && assembly.assembled !== null ? { ...used, numeric: { ...used.numeric, value: assembly.assembled } }
+    : used.kind === 'partlyUnknown' && used.numeric ? { ...used, numeric: { ...used.numeric, value: assembly.removed === null ? 0 : positivePartMinus([used.numeric.value], [assembly.removed], 0, step) } } : used;
   const need = needOfGroup(supply, key.project, key.item, key.unit);
-  const required = need ? quantityOf(observe(need.id, need.required.basis, need.required.value, step)) : null;
+  const required = need ? quantityOf(observe(need.id, observedBasis(need.required.basis), need.required.value, step)) : null;
 
   const reasons: UndecidableReason[] = [];
   if (!need) reasons.push('noNeed');
@@ -115,6 +110,8 @@ export function shortageOf(ledger: Ledger, supply: Supply, key: GroupKey): Short
   const aux = {
     required: required ? numericValueOf(required) : null,
     used: numericValueOf(used),
+    removed: assembly.removed,
+    assembled: numericValueOf(assembledQ),
     usable: numericValueOf(usable),
     onHand: numericValueOf(onHand),
   };
@@ -123,7 +120,7 @@ export function shortageOf(ledger: Ledger, supply: Supply, key: GroupKey): Short
     return { key, judgement: { kind: 'undecidable', reasons }, shortage: null, shortfall: null, excludedShortage: null, excluded, aux, spare, spareCover: null };
   }
 
-  const remaining = nonNegative(subtract(required, used, step));
+  const remaining = nonNegative(subtract(required, assembledQ, step));
   const shortageQ = nonNegative(subtract(remaining, usable, step));
   const shortfallQ = nonNegative(subtract(remaining, onHand, step));
   const shortage = numericValueOf(shortageQ);
@@ -236,7 +233,7 @@ function effectiveShortageOf(ledger: Ledger, view: ShortageView, supply: Supply,
     const goods = Object.values(supply.requests)
       .filter((r) => sameProject(r.project, key.project) && r.item === key.item && r.unit === key.unit)
       .flatMap((r) => r.arrivals.map((a) => a.good));
-    const absorbed = positivePartMinus([view.aux.required ?? 0, ...goods], [view.aux.used ?? 0, view.aux.usable ?? 0], view.shortage, step);
+    const absorbed = positivePartMinus([view.aux.required ?? 0, ...goods], [view.aux.assembled ?? 0, view.aux.usable ?? 0], view.shortage, step);
     const others = settledDeclared(ledger, supply, key, step, unlinked, absorbed);
     return others === null ? null : addScalar(view.shortage, others, step);
   }

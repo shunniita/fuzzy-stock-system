@@ -109,6 +109,13 @@ export function stageChangeLabel(from: Stage, to: Stage, correction = false): st
   return from.kind === 'working' ? '作業終了' : from.kind === 'inspecting' ? '確認の完了' : '次の作業へ渡す';
 }
 
+// 次工程への置き場への引渡しは、同じ操作で操作ID「-m」の移動を続けて記録する。続く移動がなければ、場所を変えずに渡している。
+function handedHere(ledger: Ledger, e: LedgerEvent, head: string): string {
+  if (e.kind !== 'stage' || head !== '次の作業へ渡す' || ledger.history.some(x => x.eventId === `${e.eventId}-m` && x.kind === 'move' && x.changes.some(c => c.after.id === e.childId))) return '';
+  const child = e.changes.find(c => c.after.id === e.childId)?.after;
+  return child ? `、この場所で渡した（${placeName(ledger.masters, child.location)}）` : '、この場所で渡した';
+}
+
 export const inclusionLabel: Record<Inclusion, string> = {
   included: '確認に含まれていた',
   notIncluded: '確認に含まれていなかった',
@@ -219,6 +226,7 @@ export const kindLabel: Record<LedgerEvent['kind'], string> = {
   resolve: '確認事項を片付ける',
   correctTime: '実際の日時の訂正',
   declare: '数の食い違いのメモ',
+  removeDefect: '取り外した不良',
   provisional: '仮の記録',
   start: '作業の開始',
   stage: '作業の状態の変更',
@@ -303,6 +311,11 @@ function eventDetails(ledger: Ledger, e: LedgerEvent, ref: ItemFormatter, target
     }
     case 'open':
       return `${label}：${e.lotId}から${e.value}${lotUnit(e.lotId)}を開けて${e.childId}へ${valueText('counted', e.childValue, e.childUnit)}${e.inclusion === null ? '' : `・${inclusionLabel[e.inclusion]}`}`;
+    case 'removeDefect': {
+      const kept = e.keptLotId === null ? '手元に置いていない' : `不良として${e.keptLotId}（${locationRef(m, e.changes[0]?.after.location ?? '')}）に置いた`;
+      const voidEvent = voidOf(ledger, e.eventId);
+      return `${label}：${projectText(m, e.project)}・品目${ref(e.item)} ${e.value}${e.unit}、${kept}、理由「${e.reason}」${voidEvent ? `・記録誤りとして取消済み（操作${voidEvent.eventId}）` : ''}`;
+    }
     case 'transfer':
       return `${label}：${e.lotId}から${e.childId}へ${valueText(e.basis, e.value, lotUnit(e.lotId))}、${projectText(m, e.from)} → ${projectText(m, e.to)}${e.inclusion === null ? '' : `・${inclusionLabel[e.inclusion]}`}（場所は変えていない）`;
     case 'register': {
@@ -327,7 +340,7 @@ function eventDetails(ledger: Ledger, e: LedgerEvent, ref: ItemFormatter, target
       const inclusion = e.inclusion === null ? '' : `・${inclusionLabel[e.inclusion]}`;
       const voidEvent = voidOf(ledger, e.eventId);
       const voided = voidEvent ? `・記録誤りとして取消済み（操作${voidEvent.eventId}）` : '';
-      return `${head}：${e.lotId}から${valueText(e.basis, e.value, lotUnit(e.lotId))}、${target}${applied}${inclusion}${voided}`;
+      return `${head}：${e.lotId}から${valueText(e.basis, e.value, lotUnit(e.lotId))}、${target}${handedHere(ledger, e, head)}${applied}${inclusion}${voided}`;
     }
     case 'start': {
       const lot = e.changes[0]?.after;
@@ -336,7 +349,7 @@ function eventDetails(ledger: Ledger, e: LedgerEvent, ref: ItemFormatter, target
     }
     case 'void': {
       const result = e.applied ? '数量を戻した' : '今の数量に反映されていないため数量は変えていない';
-      return `${label}：操作${e.targetEventId}（${e.lotId}）を起きなかったものとして取消、理由「${e.reason}」、${result}`;
+      return `${label}：操作${e.targetEventId}${e.lotId === '' ? '' : `（${e.lotId}）`}を起きなかったものとして取消、理由「${e.reason}」、${result}`;
     }
     case 'stop':
       return `${label}：${e.stop.id} ${stopText(m, e.stop, ref, pname)}`;

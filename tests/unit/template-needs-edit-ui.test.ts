@@ -75,7 +75,7 @@ test('手修正行は初期OFFで現在値を保持し、選ぶと新標準を�
   const off = prepareTemplateNeedChange(state, meta('ui'), templateNeedChangeInput(state, values(entries)));
   expect(off.rows[0]).toMatchObject({ oldStandard: 20, newStandard: 40, manual: true, selectable: true, selected: false, after: { required: { value: 7 } } });
   const on = runChange(state, { ...entries, needApply0: true });
-  expect(on.state.supply.needs['gen-n1']?.required).toEqual({ basis: 'label', value: 40 });
+  expect(on.state.supply.needs['gen-n1']?.required).toEqual({ basis: 'derived', value: 40 });
   expect(on.state.supply.log.at(-1)).toMatchObject({ selected: ['gen-n1'] });
 });
 

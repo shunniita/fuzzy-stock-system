@@ -46,6 +46,7 @@ const ledgerCases = {
   resolve: { event: event('resolve', { kind: 'resolve', issueId: 'provisional', outcome: 'close', inclusion: null, countedBy: 'count' }), ids: ['R', 'S'] },
   correctTime: { event: event('time', { kind: 'correctTime', targetEventId: 'use-P', previous: null, corrected: null }), ids: ['P'] },
   declare: { event: event('declare', { kind: 'declare', lotId: 'p', note: 'FAKEは品目ではない' }), ids: ['P'] },
+  removeDefect: { event: event('removeDefect', { kind: 'removeDefect', project: { kind: 'case', id: 'A-001' }, item: 'P', unit: '個', value: 1, reason: '架空の不良', keptLotId: null }), ids: ['P'] },
   provisional: { event: provisional, ids: ['S'] },
   start: { event: event('start', { kind: 'start', lotId: 'new-product', materials: ['use-P', 'use-Q', 'use-P'] }, [{ before: null, after: lot('new-product', 'R') }]), ids: ['P', 'Q', 'R'] },
   reworkPart: { event: event('part', { kind: 'reworkPart', action: 'replace', reworkId: 'rework', subjectLotId: 'subject', useEventId: 'use-P', reason: '架空部品処置' }), ids: ['P', 'R', 'X'] },

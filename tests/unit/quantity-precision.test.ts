@@ -205,7 +205,7 @@ describe('Task4: 供給と不足の小数精度', () => {
     const view = shortageOf(l, registerNeed(emptySupply, l.masters, meta('n', 2), need(1)), key);
     expect(view.judgement).toEqual({ kind: 'ledger' });
     expect(view.shortage).toBe(0.1); expect(view.shortfall).toBe(0.1);
-    expect(view.aux).toEqual({ required: 1, used: 0, usable: 0.9, onHand: 0.9 });
+    expect(view.aux).toEqual({ required: 1, used: 0, removed: 0, assembled: 0, usable: 0.9, onHand: 0.9 });
     const used = use(register(base(), meta('r', 1), lot('x'), 'counted', 1), meta('u', 2), 'x', 'counted', 0.3, '架空使用');
     expect(shortageOf(used, registerNeed(emptySupply, used.masters, meta('n', 3), need(1.1)), key)).toMatchObject({ shortage: 0.1, aux: { used: 0.3, usable: 0.7 } });
   });

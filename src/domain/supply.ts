@@ -17,7 +17,10 @@ export type DateText = string;
 
 export type CaseProject = Extract<Project, { kind: 'case' }>;
 
-export type NeedQuantity = { basis: Basis; value: number | null };
+// derived（セットから算出）は、セットの数×台数から計算した確定の数。生成・追従・台数の変更でだけ記録し、手では入れない。
+export type NeedBasis = Basis | 'derived';
+export type NeedQuantity = { basis: NeedBasis; value: number | null };
+export const observedBasis = (basis: NeedBasis): Basis => basis === 'derived' ? 'counted' : basis;
 
 // 必要明細。案件・用途・品目・単位の組で一つ（ID は登録した操作のID）。
 export type Need = {
@@ -171,9 +174,24 @@ export function sameProject(a: Project, b: Project): boolean {
 }
 
 // 数量の根拠と値の組が正しいかは、台帳と同じ規則（observe）で確かめる。
-export function checkNeedQuantity(masters: Masters, n: Pick<Need, 'item' | 'unit'>, q: NeedQuantity): NeedQuantity {
-  observe('need', q.basis, q.value, inputStepOf(masters, n.item, n.unit, q.value));
+// 手で入れる数の検査。「セットから算出」は、変える前と同じ数のまま残すときだけ通す（必要日などだけの変更）。
+export function checkNeedQuantity(masters: Masters, n: Pick<Need, 'item' | 'unit'>, q: NeedQuantity, kept: NeedQuantity | null = null): NeedQuantity {
+  checkNeedQuantityBasis(q, kept);
+  observe('need', observedBasis(q.basis), q.value, inputStepOf(masters, n.item, n.unit, q.value));
   return { basis: q.basis, value: q.value };
+}
+
+// 「セットから算出」は生成済み案件の明細だけが持つ。その明細はvalidateTemplateNeedsが履歴と突き合わせるが、
+// 手で記録した明細の今の値は履歴と突き合わせないので、ここで履歴と今の値の両方を確かめる。
+export function checkManualNeedBases(supply: Supply): void {
+  const recorded = supply.log.flatMap(e => e.kind === 'needRegister' ? [e.need] : e.kind === 'needRevise' ? [e.before, e.after]
+    : e.kind === 'needImport' && e.decision.kind !== 'hold' ? [e.decision.after] : e.kind === 'needImportResolve' && e.resolution.kind === 'apply' ? [e.resolution.after] : []);
+  const current = Object.values(supply.needs).filter(n => !own(supply.templateNeeds, n.project.id));
+  if ([...recorded, ...current].some(n => n.required.basis === 'derived')) throw new Error('必要数の根拠「セットから算出」は手で入れられない');
+}
+
+function checkNeedQuantityBasis(q: NeedQuantity, kept: NeedQuantity | null): void {
+  if (q.basis === 'derived' && (kept?.basis !== 'derived' || kept.value !== q.value)) throw new Error('必要数の根拠「セットから算出」は手で入れられない');
 }
 
 export function checkNeedFields(n: Pick<Need, 'item' | 'unit' | 'dueDate' | 'source' | 'revision'>): void {

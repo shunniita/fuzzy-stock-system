@@ -14,8 +14,10 @@ class Memory implements StoreLike {
   setItem(key: string, value: string): void { this.data.set(key, value); }
   removeItem(key: string): void { this.data.delete(key); }
 }
+// 旧版の表示にない取り外し（p3-defect-removal）の数は比べない。
+const oldShortage = (view: ReturnType<typeof shortageOf>) => { const { removed: _removed, assembled: _assembled, ...aux } = view.aux; return { ...view, aux }; };
 const shown = (snapshot: Snapshot) => ({ needs: snapshot.supply.needs,
-  shortage: shortageOf(snapshot.ledger, snapshot.supply, { project: { kind: 'case', id: 'A-001' }, item: 'P', unit: '個' }),
+  shortage: oldShortage(shortageOf(snapshot.ledger, snapshot.supply, { project: { kind: 'case', id: 'A-001' }, item: 'P', unit: '個' })),
   history: snapshot.supply.log.map(e => supplyEventText(snapshot.ledger.masters, e)),
 });
 

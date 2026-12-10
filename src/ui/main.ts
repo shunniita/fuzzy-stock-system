@@ -33,6 +33,7 @@ import {
   productionOf,
   productionGroupsOf,
   productionIssuesOf,
+  recordDefectRemoval,
   recordProvisional,
   recordReworkPart,
   reworksOf,
@@ -244,17 +245,40 @@ function nextProcessProblem(masters: Masters): string | null {
   return placeChoices(masters).some(([id]) => id === next.id) ? null : `次工程への置き場 ${next.name}（${next.code}）は利用停止中か記録の対象外です。場所の利用を再開するか、作業の種類「工程の登録・設定」で次工程への置き場を指定し直してください。`;
 }
 
+// 「この場所で渡した」は担当者が選んだときだけ記録する（ADR-010の例外）。次工程への置き場が使えなくても自動では選ばない。
 function nextProcessFields(): HTMLElement[] {
+  const here: [string, string] = ['here', 'この場所で渡した'];
   const problem = nextProcessProblem(ledger.masters);
-  if (problem !== null) return [h('p', { class: 'warn' }, problem)];
   const next = nextProcessOf(ledger.masters)!;
-  return [codeTarget(selectField('location', '渡した先（手元の次工程）', placeOptions().filter(([id]) => id === next.id)), 'location', { hold: 'location' })];
+  const way = problem !== null ? choiceField('handoverWay', '渡し方', [here]) : selectField('handoverWay', '渡し方', [['next', '次工程への置き場へ'], here], 'next');
+  // 置き場を使わない渡し方では、置き場の案内も渡した先も手順に関係しない。
+  const forNext = problem !== null
+    ? h('p', { class: 'warn' }, problem)
+    : codeTarget(selectField('location', '渡した先（手元の次工程）', placeOptions().filter(([id]) => id === next.id)), 'location', { hold: 'location' });
+  const select = way.querySelector('select')!;
+  select.addEventListener('change', () => { forNext.hidden = select.value === 'here'; });
+  return problem !== null ? [forNext, way] : [way, forNext];
 }
 
 // 作業の開始と材料の使用を一つの入力で記録する。材料の行は使うものだけ選ぶ。
 const materialRows = [1, 2, 3] as const;
 
-const voidableSubject = { kind: 'event', field: 'target', accepts: (e: LedgerEvent) => (e.kind === 'use' || e.kind === 'handover') && !voidOf(ledger, e.eventId) } as const;
+// 取り外しの対象：取り消していない使用がある案件・用途・品目・単位の保管単位。台帳ごとに一度だけ使用をなめる。
+const groupText = (l: Pick<Lot, 'project' | 'item' | 'unit'>) => JSON.stringify([projectKey(l.project), l.item, l.unit]);
+let usedCache: { ledger: Ledger; keys: Set<string> } | null = null;
+function usedGroupKeys(): Set<string> {
+  if (usedCache?.ledger !== ledger) {
+    const keys = new Set<string>();
+    for (const e of ledger.history) {
+      const lot = e.kind === 'use' && !voidOf(ledger, e.eventId) ? ledger.lots[e.lotId] : undefined;
+      if (lot) keys.add(groupText(lot));
+    }
+    usedCache = { ledger, keys };
+  }
+  return usedCache.keys;
+}
+const usedLotSubject = lotSubject(lot => usedGroupKeys().has(groupText(lot)));
+const voidableSubject = { kind: 'event', field: 'target', accepts: (e: LedgerEvent) => (e.kind === 'use' || e.kind === 'handover' || e.kind === 'removeDefect') && !voidOf(ledger, e.eventId) } as const;
 const correctableSubject = { kind: 'event', field: 'target', accepts: (e: LedgerEvent) => e.kind !== 'correctTime' } as const;
 
 function historyChoices(events: readonly LedgerEvent[], withTime = false): [string, string][] {
@@ -284,13 +308,14 @@ function stageStep(label: string, from: Stage['kind'], toNextProcess = false): O
       ...(toNextProcess ? nextProcessFields() : []),
     ],
     run: (l, m, v, inc) => {
-      const problem = toNextProcess ? nextProcessProblem(l.masters) : null;
+      const here = toNextProcess && v.text('handoverWay') === 'here';
+      const problem = toNextProcess && !here ? nextProcessProblem(l.masters) : null;
       if (problem !== null) throw new Error(problem);
       const lot = l.lots[v.text('lot')]!;
       const { basis, value } = amount(v);
       const changed = changeStage(l, m, lot.id, v.text('childId'), basis, value, nextStage(lot.stage)!, inc);
       // 渡し先の欄は指定の場所を示すだけなので、指定から渡し先を取り、記録の時点で対象外かの判断は台帳に任せる。
-      return toNextProcess ? move(changed, { ...m, eventId: `${m.eventId}-m` }, v.text('childId'), nextProcessOf(l.masters)!.id) : changed;
+      return toNextProcess && !here ? move(changed, { ...m, eventId: `${m.eventId}-m` }, v.text('childId'), nextProcessOf(l.masters)!.id) : changed;
     },
   };
 }
@@ -550,6 +575,30 @@ const ops = {
       return openBox(l, m, { lotId: v.text('lot'), childId: v.text('childId'), boxes: Number(v.text('boxes').trim() || '0'), counted: quantityValue(counted) }, inc);
     },
   },
+  removeDefect: {
+    label: '組み付け後の不良を外す',
+    subject: usedLotSubject,
+    fields: () => {
+      const newId = textField('newId', '手元に置く保管単位の新しいID');
+      newId.querySelector('input')!.value = nextLotId(ledger.lots);
+      return [
+        lotField('lot', '外した部品を使った保管単位', usedLotSubject),
+        textField('removed', '外した数', 'number'),
+        textField('reason', '外した理由'),
+        selectField('kept', '外した物', [['none', '手元に置かない（廃棄・返送済みなど）'], ['kept', '不良として手元に置く']], 'none'),
+        selectField('location', '置く場所（手元に置くとき）', [['', 'なし'], ...placeOptions()]),
+        newId,
+      ];
+    },
+    run: (l, m, v) => {
+      const lot = l.lots[v.text('lot')];
+      if (!lot) throw new Error('外した部品を使った保管単位を選ぶ');
+      const raw = v.text('removed').trim();
+      if (raw === '') throw new Error('外した数を入力する');
+      const kept = v.text('kept') === 'kept' ? { lotId: v.text('newId'), location: v.text('location') } : null;
+      return recordDefectRemoval(l, m, { project: lot.project, item: lot.item, unit: lot.unit, value: quantityValue(raw), reason: v.text('reason'), kept });
+    },
+  },
   transfer: {
     label: '案件・用途の付け替え',
     subject: caseLotSubject,
@@ -588,8 +637,15 @@ const ops = {
   hold: {
     label: '取り分ける',
     subject: anyLotSubject,
-    fields: () => [lotField(), holdField(), textField('note', 'メモ（任意）')],
-    run: (l, m, v) => hold(l, m, v.text('lot'), v.text('reason') as HoldReason, v.text('note') || undefined),
+    fields: () => [lotField(), holdField(), textField('value', '一部だけ取り分ける数（全部なら空欄）', 'number'), textField('childId', '一部を分けた新しいID'), textField('note', 'メモ（任意）')],
+    // 一部だけのときは、数えた数を分割してから分けた分を取り分ける（余った分の振り分けと同じ形）。どちらかで失敗したら全部を未適用にする。
+    run: (l, m, v, inc) => {
+      const part = v.text('value').trim(), reason = v.text('reason') as HoldReason, note = v.text('note') || undefined;
+      if (part === '') return hold(l, m, v.text('lot'), reason, note);
+      const childId = v.text('childId');
+      const divided = split(l, m, v.text('lot'), childId, 'counted', quantityValue(part, v.step?.('value')), inc);
+      return hold(divided, { ...m, eventId: `${m.eventId}-h` }, childId, reason, note);
+    },
   },
   release: {
     label: '取り分けを戻す',
@@ -800,7 +856,7 @@ function renderInput(): void {
   );
   try {
     if (currentTarget !== undefined) fixTarget(form, capture.op, currentTarget);
-    if (currentOp === 'split' || currentOp === 'splitMove' || currentOp === 'openBox') suggestSplitId(form);
+    if (currentOp === 'split' || currentOp === 'splitMove' || currentOp === 'openBox' || currentOp === 'hold') suggestSplitId(form);
     if (mode === 'simple' && currentOp === 'register' && currentTarget === undefined) simpleRegister(form);
   }
   catch (error) {

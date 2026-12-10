@@ -16,6 +16,7 @@ export const opLabels = {
   move: '移動',
   splitMove: '一部を分けて移動',
   openBox: '開封',
+  removeDefect: '組み付け後の不良を外す',
   split: '分割',
   merge: '統合',
   recount: '数えて確認・訂正',

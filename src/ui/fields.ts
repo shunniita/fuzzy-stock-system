@@ -159,7 +159,7 @@ export function hintText(masters: Masters, target: QuantityTarget): string {
 
 // shortcut: 台帳の decrease を呼ぶ画面の操作を手で列挙している。減算する操作を足したらここにも足す。
 const quantityWarningOps: ReadonlySet<string> = new Set([
-  'use', 'handover', 'split', 'splitMove', 'finish', 'inspect', 'toNext', 'stageFix', 'surplusAllocate', 'spareSwap', 'reworkReplace',
+  'use', 'handover', 'split', 'splitMove', 'hold', 'finish', 'inspect', 'toNext', 'stageFix', 'surplusAllocate', 'spareSwap', 'reworkReplace',
   'start', 'recipeStart',
 ]);
 
@@ -194,7 +194,7 @@ function warningRows(form: HTMLFormElement, op: string): { input: HTMLInputEleme
   const valueOf = formValue(form);
   const prefixes = op === 'start' || op === 'recipeStart' ? [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[name$=lot]')]
     .map(node => node.name.slice(0, -3)).filter(prefix => /^(m[1-3]|e\d+u\d+)$/.test(prefix)) : [''];
-  const fixedBasis = op === 'spareSwap' || op === 'reworkReplace' ? 'counted' : null;
+  const fixedBasis = op === 'spareSwap' || op === 'reworkReplace' || op === 'hold' ? 'counted' : null;
   return prefixes.flatMap(prefix => {
     const estimate = /^(e\d+)u(\d+)$/.exec(prefix);
     if (estimate && (valueOf(`${estimate[1]}decision`) !== 'use' || Number(estimate[2]) >= Number(valueOf(`${estimate[1]}count`)))) return [];

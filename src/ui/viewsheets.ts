@@ -174,7 +174,7 @@ function correctionOf(ledger: Ledger, e: LedgerEvent): Correction {
       const before = e.changes.flatMap(c => c.before === null ? [] : [lotText(c.before)]).join('、');
       const after = e.changes.map(c => lotText(c.after)).join('、');
       return {
-        before: `操作${e.targetEventId}（保管単位${e.lotId}）${before === '' ? '' : `；${before}`}`,
+        before: `操作${e.targetEventId}${e.lotId === '' ? '' : `（保管単位${e.lotId}）`}${before === '' ? '' : `；${before}`}`,
         after: `起きなかったものとして取消${after === '' ? '（数量は変えていない）' : `；${after}`}`,
         reason: orNone(e.reason),
         applied: e.applied ? '反映した（数量を戻した）' : '反映しなかった（数量は変えていない）',

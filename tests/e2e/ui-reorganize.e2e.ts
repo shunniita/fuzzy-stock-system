@@ -672,6 +672,7 @@ for (const state of ['success', 'failed', 'partial', 'stale'] as const) {
       await other.goto('/'); await waitForApp(other);
       await recorded(other, 'register', lot('external-write', 'P', 'S1', 'counted', '1'));
       await expect(page.locator('#save')).toContainText('別の画面で記録が保存された');
+      await storageReached(page, other);
     } else {
       if (state === 'failed') await page.evaluate(() => window.fuzzyStockTest!.failMidwayAt(1));
       await record(page, 'register', lot('global-save', 'P', 'S1', 'counted', '1'));
@@ -728,6 +729,12 @@ for (const destination of destinations) test(`受け取り6.2: ${destination}に
   await expect(page.locator('#issue-count')).toHaveText('0件');
 });
 
+// 別タブの通知は最初のキーが届いた時点で出る。残りのキーが届く前に保存内容を撮ると、操作と無関係な差分が出る。
+async function storageReached(page: Page, other: Page): Promise<void> {
+  const settled = await storageBytes(other);
+  await expect.poll(() => storageBytes(page)).toEqual(settled);
+}
+
 async function delayRestore(page: Page): Promise<void> {
   await page.evaluate(() => {
     const read = File.prototype.arrayBuffer;
@@ -782,6 +789,7 @@ for (const recovery of [false, true]) for (const action of ['continue', 'cancel'
         await other.locator('#save').getByRole('button', { name: '初期化する', exact: true }).click();
       } else await recorded(other, 'register', lot('restore-external', 'P', 'S1', 'counted', '4'));
       await expect(page.locator('#save')).toContainText('別の画面で記録が保存された');
+      await storageReached(page, other);
     }
     const beforeRelease = await storageBytes(page);
     await page.evaluate(async () => {

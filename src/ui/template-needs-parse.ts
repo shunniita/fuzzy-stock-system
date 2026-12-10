@@ -89,8 +89,8 @@ export function parseTemplateNeedDetail(value: unknown, path: string, metaKeys: 
   if (o.action === 'recalculate' || o.action === 'follow') {
     const hasPolicy = Object.hasOwn(o, 'calculationPolicy');
     keys(o, [...metaKeys, 'action', 'reason', 'selected', 'plansBefore', 'plansAfter', 'changes', ...(o.action === 'follow' ? ['targetVersion', 'versions'] : []), ...(hasPolicy ? ['calculationPolicy'] : [])], path);
-    if (hasPolicy && o.calculationPolicy !== 'preserve-basis' && o.calculationPolicy !== 'preserve-exclusion') return invalid(`${path}.calculationPolicy`);
-    const policy: { calculationPolicy?: 'preserve-basis' | 'preserve-exclusion' } = o.calculationPolicy === 'preserve-basis' || o.calculationPolicy === 'preserve-exclusion' ? { calculationPolicy: o.calculationPolicy } : {};
+    if (hasPolicy && o.calculationPolicy !== 'preserve-basis' && o.calculationPolicy !== 'preserve-exclusion' && o.calculationPolicy !== 'derived-basis') return invalid(`${path}.calculationPolicy`);
+    const policy: { calculationPolicy?: 'preserve-basis' | 'preserve-exclusion' | 'derived-basis' } = o.calculationPolicy === 'preserve-basis' || o.calculationPolicy === 'preserve-exclusion' || o.calculationPolicy === 'derived-basis' ? { calculationPolicy: o.calculationPolicy } : {};
     const common = { ...policy, selected: entries(o.selected, `${path}.selected`, text, 1000), plansBefore: single(o.plansBefore, `${path}.plansBefore`, parseTemplateNeedPlan), plansAfter: single(o.plansAfter, `${path}.plansAfter`, parseTemplateNeedPlan), changes: entries(o.changes, `${path}.changes`, change, 1000) };
     if (o.action === 'recalculate') return { kind: 'templateNeeds', action: 'recalculate', reason: text(o.reason, `${path}.reason`), ...common };
     if (o.reason !== 'セットの最新版に追従') return invalid(`${path}.reason`);

@@ -1,7 +1,7 @@
 import { checkedConsumable, codeOwner, deepFreeze, nextProcessOf, practiceMasters, inScopeAt, inputStepOf, processRef, masterTypeDisplayLabel, own, perBoxAt, quantityStepOf, refOf, reservedCaseIds, unassignedCode, type ConsumableSetting, type LocationMaster, type Master, type Masters, type ProcessMaster, type Source } from './masters.ts';
 import { initialPackaging, checkCaseCode, checkTrialReview, effectiveFrom, masterOf, masterRef, processNameFree, registered, type NewMaster, type TrialReview } from './master-edit.ts';
 import { add, observe, quantityOf, sameQuantity, subtract, sumQuantities, type Basis, type Observation, type Quantity } from './quantity.ts';
-import { sumScalarsFinal, validateScalar, type Step } from './scalar.ts';
+import { positivePartMinus, sumScalars, sumScalarsFinal, validateScalar, type Step } from './scalar.ts';
 import type { Scan } from './code.ts';
 import { checkAlternativeSource, type AlternativeOperation, type AlternativeRecord, type AlternativeSource } from './alternative-record.ts';
 import { captureItemLabels, type EventItemLabels } from './history-labels.ts';
@@ -277,6 +277,9 @@ export type EventDetail =
   | { kind: 'resolve'; issueId: string; outcome: Outcome; inclusion: Inclusion | null; countedBy: string | null }
   | { kind: 'correctTime'; targetEventId: string; previous: string | null; corrected: string | null }
   | { kind: 'declare'; lotId: string; note: string }
+  // 組み付けた後に不良と分かって外した数（p3-defect-removal）。どの使用から外したかは持たない。
+  // keptLotId は手元に置いた不良の保管単位で、この記録の changes で作る。
+  | { kind: 'removeDefect'; project: Project; item: string; unit: string; value: number; reason: string; keptLotId: string | null }
   | ({ kind: 'provisional' } & ProvisionalContent)
   // materials は作業の開始に使った材料の使用記録。完了や位置の変更では材料を再び消費しない（MFG-03a・03b）。
   | { kind: 'start'; lotId: string; materials: string[] }
@@ -1064,6 +1067,7 @@ function checkAfterCreation(ledger: Ledger, targetEventId: string, at: (eventId:
 export function voidRecord(ledger: Ledger, meta: Meta, targetEventId: string, reason: string): Ledger {
   required(reason, '取り消す理由');
   const target = ledger.history.find((e) => e.eventId === targetEventId);
+  if (target?.kind === 'removeDefect') return voidRemoval(ledger, meta, target, reason);
   if (target?.kind !== 'use' && target?.kind !== 'handover') throw new Error(`操作 ${targetEventId} は取り消せる使用・引渡しではない`);
   if (isVoided(ledger, targetEventId)) throw new Error(`操作 ${targetEventId} は取消済み`);
   // 正しく記録した材料の使用と製造の関連を崩さない。
@@ -1080,6 +1084,10 @@ export function voidRecord(ledger: Ledger, meta: Meta, targetEventId: string, re
   if (isAfter(occurredAtOf(ledger, targetEventId), meta.occurredAt)) throw new Error(`取消の日時が、取り消す操作より前になっている`);
   const source = ledger.lots[target.lotId];
   if (!source) throw new Error(`保管単位 ${target.lotId} がない`);
+  if (target.kind === 'use') {
+    const after = assemblyOf(ledger, source, targetEventId);
+    if (after.usedNumeric < after.recorded) throw new Error(`この使用を取り消すと、取り外した不良 ${after.recorded}${source.unit} が使用 ${after.usedNumeric}${source.unit} を超える。先に取り外しを取り消す`);
+  }
   const chain = reflectedIn(ledger.history, source);
   const at = chain.findIndex((e) => e.kind !== 'recount' && opIdOf(e) === targetEventId);
   const lot = at >= 0 ? carriedTo(ledger, source) : null;
@@ -1098,7 +1106,7 @@ function rebuiltWithout(ledger: Ledger, lot: Lot, excludedOpId: string): Quantit
   const chain = reflectedIn(ledger.history, lot);
   const first = chain[0];
   // 仮記録からの登録も newLot の数量を保存しているため、誤記を除いて根拠から戻せる。
-  const creates = first && ['register', 'adopt', 'recount', 'split', 'open', 'stage', 'transfer', 'rework', 'start'].includes(first.kind);
+  const creates = first && ['register', 'adopt', 'recount', 'split', 'open', 'removeDefect','stage', 'transfer', 'rework', 'start'].includes(first.kind);
   const base = creates ? first.changes.find((c) => c.after.id === lot.id)?.after.quantity : undefined;
   if (base === undefined) return undefined;
   let quantity: Quantity = base;
@@ -1801,6 +1809,9 @@ export function assignProject(ledger: Ledger, meta: Meta, lotId: string, project
   if (candidates.length > 0 && !confirmed) {
     throw new ConfirmationRequired('assignProject', `結び付け先に品目${refOf(ledger.masters.items, lot.item)}の現存する保管単位がある（${candidates.map((l) => `${l.id}：場所${refOf(ledger.masters.locations, l.location)}`).join('、')}）。${lotId}がこれらと別の現物なら、確認して結び付ける`, candidates.map((l) => l.id));
   }
+  // 使用は保管単位の今の案件・用途で群に入るので、結び付けると所属不明の群の使用が減る。取り外しが使用を超えると読み込めなくなる。
+  const before = assemblyOf(ledger, lot), after = assemblyOf(ledger, lot, undefined, lotId);
+  if (before.recorded > after.usedNumeric) throw new Error(`結び付けると、所属不明の品目${refOf(ledger.masters.items, lot.item)}の取り外した不良 ${before.recorded}${lot.unit} が使用 ${after.usedNumeric}${lot.unit} を超える。先に取り外しを取り消す`);
   return commit(ledger, { kind: 'assignProject', lotId, before: lot.project, after: { ...project }, reason }, meta, [{ ...lot, project: { ...project } }]);
 }
 
@@ -1954,6 +1965,7 @@ function recoveredRegisters(ledger: Ledger): ReadonlySet<string> {
 function createdLotId(e: LedgerEvent, recovered: ReadonlySet<string>): string | null {
   if (e.kind === 'split' || e.kind === 'open' || e.kind === 'stage' || e.kind === 'transfer' || e.kind === 'rework') return e.childId;
   if (e.kind === 'start') return e.lotId;
+  if (e.kind === 'removeDefect') return e.keptLotId;
   if (e.kind === 'register' && recovered.has(e.eventId)) return e.changes[0]?.after.id ?? null;
   return null;
 }
@@ -2181,4 +2193,106 @@ export function validateReworkLinks(ledger: Ledger): void {
   checkReworkTimes(ledger, id => occurredAtOf(ledger, id));
   checkReturnedReworkTimes(ledger, id => occurredAtOf(ledger, id));
   checkReworkSubjects(ledger);
+}
+
+export type AssemblyGroup = { project: Project; item: string; unit: string };
+
+// used は取り消していない使用の延べ。usedNumeric はその数値部分の合計（数が不明の使用を除く）。
+// recorded は取り消していない取り外しの合計、removed はそれとやり直し・修理の廃棄・回収（取り消せない記録）の合計。
+// 旧版は廃棄・回収の累計を求めなかったので、合計が数量の上限を超える記録もある。そのとき removed は null にし、読み込みは拒否しない。
+// assembled（正常に組み付いている数）は used が数値で分かるときだけ求め、0未満は0にする。台帳を途中から始めると、
+// 使用を記録していない完成品の部品をやり直し・修理で外せるため（RUN-02）。
+export type Assembly = { used: Quantity; usedNumeric: number; recorded: number; removed: number | null; assembled: number | null };
+
+// excludedUseId は取り消した後、excludedLotId は所属を変えた後の数を確かめるときに、その使用・保管単位の使用を除く。
+export function assemblyOf(ledger: Ledger, group: AssemblyGroup, excludedUseId?: string, excludedLotId?: string): Assembly {
+  const step = quantityStepOf(ledger.masters, group.item, group.unit);
+  const voided = new Set(ledger.history.flatMap((e) => (e.kind === 'void' ? [e.targetEventId] : [])));
+  const inGroup = (g: AssemblyGroup) => sameProject(g.project, group.project) && g.item === group.item && g.unit === group.unit;
+  const used: Quantity[] = [], numeric: number[] = [], recorded: number[] = [], rework: number[] = [];
+  for (const e of ledger.history) {
+    if (e.kind === 'use') {
+      const lot = ledger.lots[e.lotId];
+      if (!lot || !inGroup(lot) || voided.has(e.eventId) || e.eventId === excludedUseId || lot.id === excludedLotId) continue;
+      used.push(quantityOf(observe(e.eventId, e.basis, e.value, step)));
+      if (e.value !== null) numeric.push(e.value);
+    } else if (e.kind === 'removeDefect') {
+      if (inGroup(e) && !voided.has(e.eventId)) recorded.push(e.value);
+    } else if (e.kind === 'reworkPart' && e.action !== 'replace') {
+      const part = reworkRemovalOf(ledger, e);
+      if (part && inGroup(part)) rework.push(part.value);
+    }
+  }
+  const total = sumQuantities(used, step);
+  const assembled = total.kind === 'known' ? positivePartMinus([total.numeric.value], [...recorded, ...rework], 0, step) : null;
+  let removed: number | null;
+  try { removed = sumScalars([...recorded, ...rework], step); } catch { removed = null; }
+  return { used: total, usedNumeric: sumScalars(numeric, step), recorded: sumScalars(recorded, step), removed, assembled };
+}
+
+// 廃棄・回収した部品の群。案件・用途は、やり直し・修理を始めたときの元の現物のもの。
+function reworkRemovalOf(ledger: Ledger, e: LedgerEvent & { kind: 'reworkPart' }): (AssemblyGroup & { value: number }) | null {
+  const rework = ledger.history.find((x) => x.eventId === e.reworkId);
+  const project = rework?.kind === 'rework' ? rework.changes.find((c) => c.after.id === rework.childId)?.after.project : undefined;
+  if (!project) return null;
+  if (e.action === 'discard') return { project, item: e.item, unit: e.unit, value: e.value };
+  if (e.action !== 'recover') return null;
+  const lot = ledger.history.find((x) => x.eventId === e.registerEventId)?.changes[0]?.after;
+  return lot?.lastCount ? { project, item: lot.item, unit: lot.unit, value: lot.lastCount.value } : null;
+}
+
+export type DefectRemovalRequest = AssemblyGroup & { value: number; reason: string; kept: { lotId: string; location: string } | null };
+
+export function recordDefectRemoval(ledger: Ledger, meta: Meta, request: DefectRemovalRequest): Ledger {
+  usableItem(ledger, request.item);
+  usableProject(ledger, request.project);
+  if (!own(ledger.masters.items, request.item)?.units.includes(request.unit)) throw new Error(`品目 ${request.item} に単位 ${request.unit} はない`);
+  required(request.reason, '外した理由');
+  if (!Number.isFinite(request.value) || request.value <= 0) throw new Error('外した数は正の数で入力する');
+  observeFor(ledger, request, meta.eventId, 'counted', request.value);
+  const assembly = assemblyOf(ledger, request);
+  if (assembly.assembled === null || (assembly.used.kind === 'known' && assembly.used.numeric.approximate)) {
+    throw new Error('正常に組み付いている数を数値で求められない（だいたい・数が不明の使用がある）。先に使用を直す');
+  }
+  if (request.value > assembly.assembled) throw new Error(`外した数が、正常に組み付いている数 ${assembly.assembled}${request.unit} を超える`);
+  const lots: Lot[] = [];
+  if (request.kept) {
+    const created = newLot(ledger, meta, { id: request.kept.lotId, item: request.item, unit: request.unit, project: request.project, location: request.kept.location }, noStage, 'counted', request.value);
+    lots.push({ ...created, holds: ['defective'] });
+  }
+  const detail = { kind: 'removeDefect', project: { ...request.project }, item: request.item, unit: request.unit, value: request.value, reason: request.reason, keptLotId: request.kept?.lotId ?? null } as const;
+  return commit(ledger, detail, meta, lots);
+}
+
+// 手元に置いた不良の保管単位は消さず、数量を0にする（記録として残す）。後の記録があれば、先にそれを取り消させる。
+function voidRemoval(ledger: Ledger, meta: Meta, target: LedgerEvent & { kind: 'removeDefect' }, reason: string): Ledger {
+  if (isVoided(ledger, target.eventId)) throw new Error(`操作 ${target.eventId} は取消済み`);
+  if (isAfter(occurredAtOf(ledger, target.eventId), meta.occurredAt)) throw new Error(`取消の日時が、取り消す操作より前になっている`);
+  const detail = { kind: 'void', targetEventId: target.eventId, lotId: target.keptLotId ?? '', reason, applied: target.keptLotId !== null } as const;
+  if (target.keptLotId === null) return commit(ledger, detail, meta, []);
+  const lot = open(ledger, target.keptLotId);
+  // 取り消した記録とその取消の記録は、保管単位をその前に戻しているので妨げにしない。
+  const later = ledger.history.find((e) => e.eventId !== target.eventId && e.kind !== 'void' && !isVoided(ledger, e.eventId) && (e.changes.some((c) => c.after.id === lot.id) || ('lotId' in e && e.lotId === lot.id)));
+  if (later) throw new Error(`保管単位 ${lot.id} に後の記録（操作${later.eventId}）がある。先にその記録を取り消す`);
+  return commit(ledger, detail, meta, [{ ...lot, quantity: quantityOf(observeFor(ledger, lot, meta.eventId, 'counted', 0)), lastCount: null }]);
+}
+
+// 読み込み時の検査。手直しの廃棄・回収は比べない（使用を記録していない完成品の部品も外せるため）。
+export function validateRemovals(ledger: Ledger): void {
+  const groups = new Map<string, AssemblyGroup>();
+  for (const e of ledger.history) {
+    if (e.kind !== 'removeDefect') continue;
+    const kept = e.changes.find((c) => c.after.id === e.keptLotId);
+    if (e.changes.length !== (e.keptLotId === null ? 0 : 1) || (e.keptLotId !== null && (!kept || !ledger.lots[e.keptLotId]))) throw new Error(`取り外し ${e.eventId} の手元に置いた保管単位の対応が不正`);
+    if (kept) {
+      const expected: Lot = { id: kept.after.id, item: e.item, unit: e.unit, project: e.project, location: kept.after.location, quantity: quantityOf(observeFor(ledger, e, e.eventId, 'counted', e.value)),
+        lastCount: countOf(e.eventId, 'counted', e.value), splitFrom: null, mergedInto: null, holds: ['defective'], stage: noStage };
+      if (kept.before !== null || !sameLotRecord(kept.after, expected)) throw new Error(`取り外し ${e.eventId} の手元に置いた保管単位が記録と食い違う`);
+    }
+    groups.set(`${e.project.kind === 'case' ? e.project.id : e.project.kind}\u0000${e.item}\u0000${e.unit}`, e);
+  }
+  for (const g of groups.values()) {
+    const a = assemblyOf(ledger, g);
+    if (a.recorded > a.usedNumeric) throw new Error(`取り外しの合計 ${a.recorded}${g.unit} が品目${g.item}の使用 ${a.usedNumeric}${g.unit} を超える`);
+  }
 }

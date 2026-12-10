@@ -27,8 +27,8 @@ export function buildTemplateNeedRecalculation(state: State, meta: Meta, project
   if (!reason.trim()) throw new Error('台数変更の理由を入力する');
   const { plan, baseline, needs, excluded } = updateContext(state, meta, project);
   if (count === plan.count) throw new Error('台数が変わっていない');
-  const result = calculateTemplateNeedUpdate({ masters: state.ledger.masters, plan, baseline, needs, eventId: meta.eventId, selected, operation: { action: 'recalculate', count }, policy: 'preserve-exclusion', excluded });
-  const event: Meta & TemplateNeedRecalculateDetail = { ...meta, kind: 'templateNeeds', action: 'recalculate', calculationPolicy: 'preserve-exclusion', reason, selected: [...selected], plansBefore: [plan], plansAfter: [result.plan], changes: result.changes };
+  const result = calculateTemplateNeedUpdate({ masters: state.ledger.masters, plan, baseline, needs, eventId: meta.eventId, selected, operation: { action: 'recalculate', count }, policy: 'derived-basis', excluded });
+  const event: Meta & TemplateNeedRecalculateDetail = { ...meta, kind: 'templateNeeds', action: 'recalculate', calculationPolicy: 'derived-basis', reason, selected: [...selected], plansBefore: [plan], plansAfter: [result.plan], changes: result.changes };
   checkMaterialSize(event);
   return deepFreeze({ ...result, event, version: baseline, applicable: true, relatedCounts: relatedTemplateNeedCounts(state.supply, result.plan) });
 }
@@ -49,10 +49,12 @@ export function buildTemplateNeedFollow(state: State, meta: Meta, project: strin
   const content = recipeVersion(template, state.ledger.masters), known = Object.values(context.versions).find(version => recipeVersion(version.template, state.ledger.masters) === content);
   const target: TemplateNeedVersion = known ?? { id: `${meta.eventId}-v1`, template };
   if (!known && own(context.versions, target.id)) throw new Error(`版ID ${target.id} は使用済み`);
-  const result = calculateTemplateNeedUpdate({ masters: state.ledger.masters, plan, baseline, needs, eventId: meta.eventId, selected, operation: { action: 'follow', target }, policy: 'preserve-exclusion', excluded });
-  if (target.id === plan.version && !result.rows.some(row => row.collision)) throw new Error('この版への追従は適用済み。現在の必要明細を確認する');
-  const applicable = target.id !== plan.version || result.rows.some(row => row.collision && row.selected);
-  const event: Meta & TemplateNeedFollowDetail = { ...meta, kind: 'templateNeeds', action: 'follow', calculationPolicy: 'preserve-exclusion', reason: 'セットの最新版に追従', targetVersion: target.id, versions: known ? [] : [target], selected: [...selected], plansBefore: [plan], plansAfter: [result.plan], changes: result.changes };
+  const result = calculateTemplateNeedUpdate({ masters: state.ledger.masters, plan, baseline, needs, eventId: meta.eventId, selected, operation: { action: 'follow', target }, policy: 'derived-basis', excluded });
+  // 同じ版でも、以前の「表示の数」を「セットから算出」に変える差分があれば追従できる（台数やセットを変えずに確定させるため）。
+  const sameVersion = target.id === plan.version;
+  if (sameVersion && !result.rows.some(row => row.collision) && result.changes.length === 0) throw new Error('この版への追従は適用済み。現在の必要明細を確認する');
+  const applicable = !sameVersion || result.rows.some(row => row.collision && row.selected) || result.changes.length > 0;
+  const event: Meta & TemplateNeedFollowDetail = { ...meta, kind: 'templateNeeds', action: 'follow', calculationPolicy: 'derived-basis', reason: 'セットの最新版に追従', targetVersion: target.id, versions: known ? [] : [target], selected: [...selected], plansBefore: [plan], plansAfter: [result.plan], changes: result.changes };
   checkMaterialSize(event);
   return deepFreeze({ ...result, event, version: target, applicable, relatedCounts: relatedTemplateNeedCounts(state.supply, result.plan) });
 }

@@ -164,11 +164,15 @@ try {
   assert.equal(afterGeneration.ledger.masters.cases['0000909'].code, '0000909');
   const needs = Object.values(afterGeneration.supply.needs).filter(need => need.project.kind === 'case' && need.project.id === '0000909');
   assert.equal(needs.length, 1);
-  assert.deepEqual(needs[0].required, { basis: 'label', value: 20 });
+  const required = needs[0].required;
+  assert.deepEqual(required, { basis: 'derived', value: 20 });
   assert.deepEqual(afterGeneration.ledger.lots, beforeGeneration.ledger.lots);
   assert.deepEqual(afterGeneration.supply.receipts, beforeGeneration.supply.receipts);
   assert.deepEqual(afterGeneration.supply.requests, beforeGeneration.supply.requests);
-  const templateNeedProof = { project: '0000909', count: 10, required: 20, basis: 'label', initialVersion: plan.initialVersion, version: plan.version, physicalAndRequestsUnchanged: true };
+  const templateNeedProof = {
+    project: '0000909', count: plan.count, required: required.value, basis: required.basis,
+    initialVersion: plan.initialVersion, version: plan.version, physicalAndRequestsUnchanged: true,
+  };
   const changeNeed = async values => {
     await selectOperation(form.locator('[name=op]'), 'templateNeedEdit');
     for (const [name, value] of Object.entries(values)) await set(form.locator(`[name=${name}]`), value);
@@ -183,8 +187,9 @@ try {
   const afterRecalculation = await coreOf();
   assert.deepEqual(afterRecalculation.supply.needs[needs[0].id].required, { basis: 'approximate', value: 20 });
   assert.equal(afterRecalculation.supply.templateNeeds['0000909'].count, 20);
-  assert.equal(afterRecalculation.supply.log.at(-1).calculationPolicy, 'preserve-exclusion');
-  const basisPreservationProof = { recalculatedCount: 20, required: 20, basis: 'approximate', calculationPolicy: 'preserve-exclusion', explicitSelection: false };
+  const { calculationPolicy } = afterRecalculation.supply.log.at(-1);
+  assert.equal(calculationPolicy, 'derived-basis');
+  const basisPreservationProof = { recalculatedCount: 20, required: 20, basis: 'approximate', calculationPolicy, explicitSelection: false };
   const stock = await page.locator('#list').innerText();
   assert.ok(stock.includes('品目'), '在庫一覧が使える');
   const storage = await page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()));

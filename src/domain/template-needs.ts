@@ -55,11 +55,11 @@ export type TemplateNeedEditDetail = {
   | { planFormat: 'delta'; plansBefore: readonly [TemplateNeedPlanHeader]; plansAfter: readonly [TemplateNeedPlanHeader] }
 );
 export type TemplateNeedRecalculateDetail = {
-  kind: 'templateNeeds'; action: 'recalculate'; reason: string; selected: readonly string[]; calculationPolicy?: 'preserve-basis' | 'preserve-exclusion';
+  kind: 'templateNeeds'; action: 'recalculate'; reason: string; selected: readonly string[]; calculationPolicy?: 'preserve-basis' | 'preserve-exclusion' | 'derived-basis';
   plansBefore: readonly [TemplateNeedPlan]; plansAfter: readonly [TemplateNeedPlan]; changes: readonly TemplateNeedChange[];
 };
 export type TemplateNeedFollowDetail = {
-  kind: 'templateNeeds'; action: 'follow'; reason: 'セットの最新版に追従'; selected: readonly string[]; calculationPolicy?: 'preserve-basis' | 'preserve-exclusion';
+  kind: 'templateNeeds'; action: 'follow'; reason: 'セットの最新版に追従'; selected: readonly string[]; calculationPolicy?: 'preserve-basis' | 'preserve-exclusion' | 'derived-basis';
   targetVersion: string; versions: readonly TemplateNeedVersion[];
   plansBefore: readonly [TemplateNeedPlan]; plansAfter: readonly [TemplateNeedPlan]; changes: readonly TemplateNeedChange[];
 };
@@ -185,7 +185,7 @@ function buildGeneration(state: { ledger: Ledger; supply: Supply }, context: Tem
     projectIds.set(target.project, input.caseCode); ledger = target.ledger;
     const offset = needs.length;
     const generated: Need[] = rows.map((row, rowIndex) => ({ id: `${meta.eventId}-n${offset + rowIndex + 1}`, project: { kind: 'case', id: target.project }, item: row.item, unit: row.unit,
-      required: { basis: 'label', value: row.required }, dueDate, source: template.name, revision: version.id }));
+      required: { basis: 'derived', value: row.required }, dueDate, source: template.name, revision: version.id }));
     if (generated.some(need => own(state.supply.needs, need.id))) throw new Error('生成する必要明細IDは使用済み');
     const plan: TemplateNeedPlan = { project: target.project, generationId: meta.eventId, initialVersion: version.id, version: version.id, count: input.count,
       origins: generated.map(need => ({ needId: need.id, item: need.item, unit: need.unit, origin: 'template' })) };
