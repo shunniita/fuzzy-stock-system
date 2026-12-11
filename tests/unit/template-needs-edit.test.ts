@@ -122,7 +122,7 @@ test('4.1 対象外案件・継承名の明細・変更なし・不正な追加�
   const state = generated();
   expect(() => editTemplateNeeds(state, meta('op3'), 'toString', change, reason)).toThrow('案件');
   expect(() => editTemplateNeeds(state, meta('op3'), '000007', { ...change, needId: 'toString' }, reason)).toThrow('必要明細');
-  expect(() => editTemplateNeeds(state, meta('op3'), '000007', { ...change, required: { basis: 'label', value: 20 } }, reason)).toThrow('変わっていない');
+  expect(() => editTemplateNeeds(state, meta('op3'), '000007', { ...change, required: { basis: 'derived', value: 20 } }, reason)).toThrow('変わっていない');
   expect(() => editTemplateNeeds(state, meta('op3'), '000007', { ...custom, dueDate: '2026-02-30' }, reason)).toThrow('必要日');
 });
 
@@ -156,7 +156,7 @@ test('4.1, 4.6, 8.5 変更・追加・除外を通常/pending/backupで復号し
 
 test('8.5 生成明細を参照する正当な取込保留は、その後の案件編集とともに読める', () => {
   const state = generated(), need = state.supply.needs['op2-n1']!;
-  const row: NeedRow = { format: 'fuzzy-stock-need-row', version: 1, source: need.source, line: '001', revision: need.revision, previousRevision: null, caseCode: '000007', itemCode: 'P', unit: need.unit, required: need.required, dueDate: need.dueDate };
+  const row: NeedRow = { format: 'fuzzy-stock-need-row', version: 1, source: need.source, line: '001', revision: need.revision, previousRevision: null, caseCode: '000007', itemCode: 'P', unit: need.unit, required: { basis: 'label', value: need.required.value }, dueDate: need.dueDate };
   // 既存の読込互換契約で許す保留履歴。新しい旧取込入口の拒否は変更しない。
   const wire = JSON.parse(serialize(initial(state.ledger, state.supply)));
   wire.supply.log.push({ ...meta('held'), kind: 'needImport', itemLabels: { kind: 'legacy-unavailable' }, input: { row, raw: JSON.stringify(row) }, decision: { kind: 'hold', reasons: ['架空の照合待ち'], candidates: [need.id] } });

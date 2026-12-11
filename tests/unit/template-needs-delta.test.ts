@@ -96,7 +96,8 @@ test('旧全計画形式の除外履歴を変更せず読み、新更新で除�
   expect(JSON.parse(serialize(legacy))).toEqual(value);
   let state = { ledger: legacy.ledger, supply: saveReceiptTemplate(legacy.ledger, legacy.supply, meta('remove'), { ...template, rows: [template.rows[1]!] }) };
   state = followTemplateNeeds(state, meta('follow-remove'), '000909', []);
-  const oldRemoval = JSON.parse(serialize(initial(state.ledger, state.supply)));
+  // 旧方式の更新は根拠を「表示の数」で記録していた。
+  const oldRemoval = JSON.parse(serialize(initial(state.ledger, state.supply)).replaceAll('"derived"', '"label"'));
   oldRemoval.supply.log.at(-1).calculationPolicy = 'preserve-basis';
   delete oldRemoval.supply.log.at(-1).plansAfter[0].origins[0].excluded;
   delete oldRemoval.supply.templateNeeds['000909'].origins[0].excluded;
@@ -106,7 +107,7 @@ test('旧全計画形式の除外履歴を変更せず読み、新更新で除�
   const protectedPreview = buildTemplateNeedFollow(state, meta('legacy-restore'), '000909', []);
   const restoredPlan = { ...protectedPreview.plan, origins: protectedPreview.plan.origins.map(({ excluded: _, ...origin }) => origin) };
   const before = state.supply.needs['gen-n1']!;
-  const legacyRestored = { ledger: state.ledger, supply: recordTemplateNeeds(state.ledger, state.supply, meta('legacy-restore'), { ...protectedPreview.event, calculationPolicy: 'preserve-basis', plansAfter: [restoredPlan], changes: [{ before, after: { ...before, required: { basis: 'label', value: 20 }, source: template.name, revision: 'gen-v1' } }, ...protectedPreview.event.changes] }) };
+  const legacyRestored = { ledger: state.ledger, supply: recordTemplateNeeds(state.ledger, state.supply, meta('legacy-restore'), { ...protectedPreview.event, calculationPolicy: 'preserve-basis', plansAfter: [restoredPlan], changes: [{ before, after: { ...before, required: { basis: 'label', value: 20 }, source: template.name, revision: 'gen-v1' } }, ...protectedPreview.event.changes.map(c => ({ ...c, after: { ...c.after, required: { ...c.after.required, basis: c.after.required.basis === 'derived' ? 'label' as const : c.after.required.basis } } }))] }) };
   const newCount = recalculateTemplateNeeds(legacyRestored, meta('after-legacy'), '000909', 20, [], '架空の台数変更');
   expect(newCount.supply.needs['gen-n1']?.required.value).toBe(40);
   expect(newCount.supply.templateNeeds['000909']?.origins[0]).not.toHaveProperty('excluded');

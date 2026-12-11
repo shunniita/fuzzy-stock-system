@@ -1,8 +1,13 @@
 import { checkTime, deepFreeze, type Meta } from './ledger.ts';
 import { parseExactJson } from './exact-json.ts';
 import { inputStepOf, own, type ItemMaster, type Masters } from './masters.ts';
-import { observe } from './quantity.ts';
-import { checkDate, checkLegacyNeedEdit, type Need, type NeedQuantity, type Supply } from './supply.ts';
+import { observe, type Basis } from './quantity.ts';
+import { checkDate, checkLegacyNeedEdit, type Need, type NeedBasis, type NeedQuantity, type Supply } from './supply.ts';
+
+const importedBasis = (basis: NeedBasis): Basis => {
+  if (basis === 'derived') throw Error('取り込む必要数の根拠に「セットから算出」は使えない');
+  return basis;
+};
 import { captureItemLabels } from './history-labels.ts';
 import { supplyEventItemIds } from './history-targets.ts';
 
@@ -114,7 +119,7 @@ function checkRowPrecision(masters: Masters, row: NeedRow, item: ItemMaster | un
     if (!Number.isInteger(value)) throw Error('品目・単位を確認できないので、小数の必要な数は取り込まない。品目コードと単位を確認する');
     return;
   }
-  observe('need-import', row.required.basis, value, inputStepOf(masters, item.id, row.unit, value));
+  observe('need-import', importedBasis(row.required.basis), value, inputStepOf(masters, item.id, row.unit, value));
 }
 
 function draftFor(row: NeedRow, c: ReturnType<typeof context>): Omit<Need, 'id'> | null {
@@ -214,7 +219,7 @@ export function validateNeedImports(supply: Supply, masters: Masters): void {
   const accept = (input: NeedImportInput, before: Need | null, after: Need, eventId: string, action: 'create' | 'revise' | 'unchanged' | 'resolve') => {
     validateImportedValue(input, after);
     if (!own(masters.items, after.item) || !own(masters.cases, after.project.id)) throw Error('取込明細の内部参照に対応する登録情報がない');
-    observe('need-import', after.required.basis, after.required.value, inputStepOf(masters, after.item, after.unit, after.required.value));
+    observe('need-import', importedBasis(after.required.basis), after.required.value, inputStepOf(masters, after.item, after.unit, after.required.value));
     const key = JSON.stringify([input.row.source, input.row.line]), bound = bindings.get(key), current = needs.get(after.id);
     const owner = owners.get(after.id);
     if ((bound && bound.after.id !== after.id) || (owner !== undefined && owner !== key)) throw Error('取込と必要明細の対応が一対一でない');

@@ -40,7 +40,7 @@ export function buildTemplateNeedEdit(state: State, meta: Meta, project: string,
     before = own(state.supply.needs, edit.needId) ?? null;
     if (!before || before.project.id !== project || !plan.origins.some(origin => origin.needId === edit.needId)) throw new Error('対象案件の必要明細を選ぶ');
     const required: NeedQuantity = edit.kind === 'exclude' ? { basis: 'label', value: 0 } : edit.required;
-    after = { ...before, required: checkNeedQuantity(state.ledger.masters, before, required),
+    after = { ...before, required: checkNeedQuantity(state.ledger.masters, before, required, before.required),
       dueDate: edit.kind === 'change' && edit.dueDate !== undefined ? edit.dueDate : before.dueDate,
       source: edit.kind === 'change' ? edit.source ?? before.source : before.source,
       revision: edit.kind === 'change' ? edit.revision ?? before.revision : before.revision };

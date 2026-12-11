@@ -50,7 +50,7 @@ test('NEED-01a/06 生成した必要明細の必要日・元資料・改訂を�
   await expect(form.locator('[data-need-preview]')).not.toContainText('余った分の振り分け');
   await commit(page);
   const saved = await snapshotOf(page);
-  expect(saved.supply.needs['op2-n1']).toMatchObject({ required: { basis: 'label', value: 20 }, dueDate: '2026-11-10', source: '架空の改訂資料', revision: '第2版' });
+  expect(saved.supply.needs['op2-n1']).toMatchObject({ required: { basis: 'derived', value: 20 }, dueDate: '2026-11-10', source: '架空の改訂資料', revision: '第2版' });
   expect(saved.supply.log.at(-1)).toMatchObject({ action: 'edit', planFormat: 'delta', reason: '架空の納期変更' });
   await page.reload(); await waitForApp(page);
   expect((await snapshotOf(page)).supply).toEqual(saved.supply);
@@ -127,7 +127,7 @@ test('根拠だけを概算20へ変えた明細は未選択の再計算・再読
   await form.locator('[name=needApply0]').check();
   await expect(form.getByRole('table', { name: '必要明細の差分' }).locator('tbody tr td').nth(4)).toContainText('60個');
   await commit(page);
-  expect((await snapshotOf(page)).supply.needs['op2-n1']?.required).toEqual({ basis: 'label', value: 60 });
+  expect((await snapshotOf(page)).supply.needs['op2-n1']?.required).toEqual({ basis: 'derived', value: 60 });
 });
 
 test('4.3, 7.7 除外の余剰に使用済みを含めず、不明の必要数は判定できない', async ({ page }) => {

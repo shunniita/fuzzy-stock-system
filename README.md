@@ -25,7 +25,7 @@
 - 履歴を残して訂正し、JSONでバックアップ・復元する。
 - 閲覧用のExcelファイルを出力する。
 
-この説明の対象はv1.5.0です。配布中の版は[Releases](https://github.com/shunniita/fuzzy-stock-system/releases/latest)で確認できます。初めて開くと、よく使う操作だけを出す簡単操作モードになります。「管理」の「操作モード」で、全ての操作を出す高度な操作モードへ切り替えられます。詳しい範囲は[製品定義](PRODUCT.md)を参照してください。
+この説明の対象はv1.6.0です。配布中の版は[Releases](https://github.com/shunniita/fuzzy-stock-system/releases/latest)で確認できます。初めて開くと、よく使う操作だけを出す簡単操作モードになります。「管理」の「操作モード」で、全ての操作を出す高度な操作モードへ切り替えられます。詳しい範囲は[製品定義](PRODUCT.md)を参照してください。
 
 ## 記録を保管する
 

@@ -35,7 +35,7 @@ export function generationPreview(state: State, result: Omit<TemplateNeedGenerat
   return h('section', {}, h('h3', {}, `${projectText(state.ledger.masters, { kind: 'case', id: result.plan.project })}・${result.plan.count}台${result.newProject ? '（新しく登録）' : ''}`),
     h('p', {}, `セット「${result.version.template.name}」・製品${result.version.template.product === null ? '未設定' : itemRef(state.ledger.masters, result.version.template.product)}・${currentTemplateVersionText(state.ledger.masters, state.supply, result.version.template.id)}・セット版${result.version.id}・必要日${result.needs[0]?.dueDate ?? 'なし'}`),
     h('div', { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': '生成する必要明細（横スクロール）' },
-      h('table', { 'aria-label': '生成する必要明細' }, h('thead', {}, h('tr', {}, ...['品目', '元の行', '1台あたり', '必要数（ラベル値）'].map(text => h('th', { scope: 'col' }, text)))),
+      h('table', { 'aria-label': '生成する必要明細' }, h('thead', {}, h('tr', {}, ...['品目', '元の行', '1台あたり', '必要数（セットから算出）'].map(text => h('th', { scope: 'col' }, text)))),
         h('tbody', {}, ...result.rows.map(row => h('tr', {}, h('td', {}, itemRef(state.ledger.masters, row.item)), h('td', {}, row.sourceRows.join('、')), h('td', {}, `${row.perSet}${row.unit}`), h('td', {}, `${row.required}${row.unit}`)))))));
 }
 

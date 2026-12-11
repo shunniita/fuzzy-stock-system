@@ -29,8 +29,8 @@ describe('セットから単独案件の必要明細を作る core（要件1・2
       { item: 'Q', unit: '個', perSet: 1, required: 10, sourceRows: [3] },
     ]);
     expect(result.needs).toEqual([
-      { id: 'gen-n1', project: { kind: 'case', id: '000007' }, item: 'P', unit: '個', required: { basis: 'label', value: 50 }, dueDate: input.dueDate, source: template.name, revision: 'gen-v1' },
-      { id: 'gen-n2', project: { kind: 'case', id: '000007' }, item: 'Q', unit: '個', required: { basis: 'label', value: 10 }, dueDate: input.dueDate, source: template.name, revision: 'gen-v1' },
+      { id: 'gen-n1', project: { kind: 'case', id: '000007' }, item: 'P', unit: '個', required: { basis: 'derived', value: 50 }, dueDate: input.dueDate, source: template.name, revision: 'gen-v1' },
+      { id: 'gen-n2', project: { kind: 'case', id: '000007' }, item: 'Q', unit: '個', required: { basis: 'derived', value: 10 }, dueDate: input.dueDate, source: template.name, revision: 'gen-v1' },
     ]);
     expect(result.plan).toEqual({ project: '000007', generationId: 'gen', initialVersion: 'gen-v1', version: 'gen-v1', count: 10, origins: [
       { needId: 'gen-n1', item: 'P', unit: '個', origin: 'template' }, { needId: 'gen-n2', item: 'Q', unit: '個', origin: 'template' },

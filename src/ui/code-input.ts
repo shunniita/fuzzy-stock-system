@@ -82,9 +82,11 @@ export function codeInput(form: HTMLFormElement, ledger: Ledger, operation: stri
   let confirmed = false;
   let searching = false;
   const target = () => targets.find(t => t.name === targetChoice.value);
+  // 入力の選び方で隠した欄（次の作業へ渡すの「この場所で渡した」の渡した先など）は記録に使わないので、最終対象に出さない。
+  const shown = () => targets.filter(t => t.closest('[hidden]') === null);
 
   function renderFinal(): void {
-    const selections = targets.map(t => `${labelOf(t)}：${targetText(t, t.value, selectedText(t), ledger)}`).join(' ／ ');
+    const selections = shown().map(t => `${labelOf(t)}：${targetText(t, t.value, selectedText(t), ledger)}`).join(' ／ ');
     final.textContent = `操作：${operation}。最終対象：${selections || 'この操作には対象選択欄がない'}。${adopted ? `読取証拠は操作全体に一件を添付する。${confirmed ? '対象確認済み' : '対象を確認してください'}` : '読取証拠は未採用'}`;
     confirm.hidden = adopted === undefined;
   }
@@ -92,7 +94,7 @@ export function codeInput(form: HTMLFormElement, ledger: Ledger, operation: stri
     const p = holds.project;
     const project = p === null ? '未設定' : projectName(ledger.masters, p);
     held.textContent = `保持中の案件・用途：${project} ／ 保持中の場所：${holds.location === null ? '未設定' : placeName(ledger.masters, holds.location)}。再読込・復元・初期化で保持は消えます。今回の選択は変更できます。`;
-    for (const t of targets) {
+    for (const t of shown()) {
       const key = t.dataset['codeHold'];
       const value = key === 'project' ? holds.project : key === 'location' ? holds.location : null;
       if (value !== null && !selectable(t).some(o => o.value === value)) held.append(h('p', { class: 'error' }, `${labelOf(t)}：保持値をこの入力では選べません。選び直してください。`));

@@ -119,7 +119,7 @@ test('FT-05/08/09/10/11/15/17 欠品受け取り後の案件変更・15台再計
     await form.locator('[name=shortfall0]').fill('2'); await expect(form.locator('[name=actual0]')).toHaveValue('18');
     await form.locator('[name=vendor]').fill('架空手配先'); await form.locator('[name=templateConfirmed]').check(); await save(page);
     const received = await snapshotOf(page);
-    expect(received.supply.needs[needId]?.required).toEqual({ basis: 'label', value: 20 });
+    expect(received.supply.needs[needId]?.required).toEqual({ basis: 'derived', value: 20 });
     expect(Object.values(received.supply.receipts).map(receipt => receipt.received)).toEqual([18]);
     expect(Object.values(received.supply.requests)).toMatchObject([{ quantity: 2, project: { kind: 'case', id: '00582103' }, item: 'P', vendor: '架空手配先' }]);
     await goTo(page, 'supply');

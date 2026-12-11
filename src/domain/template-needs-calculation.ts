@@ -23,10 +23,12 @@ function templateNeedStandard(masters: Masters, plan: TemplateNeedPlan, version:
   return templateNeedRows(version.template, masters, plan.count).find(row => row.item === item && row.unit === unit)?.required ?? 0;
 }
 
-export type TemplateNeedCalculationPolicy = 'legacy-numeric' | 'preserve-basis' | 'preserve-exclusion';
+// derived-basisは除外の保護をpreserve-exclusionと同じに保ち、適用した必要数の根拠を「セットから算出」にする。旧方式で「表示の数」にした明細も手修正として扱わない。
+export type TemplateNeedCalculationPolicy = 'legacy-numeric' | 'preserve-basis' | 'preserve-exclusion' | 'derived-basis';
+const preservesExclusion = (policy: TemplateNeedCalculationPolicy): boolean => policy === 'preserve-exclusion' || policy === 'derived-basis';
 
 export function templateNeedModified(need: Need, standard: number | null, policy: TemplateNeedCalculationPolicy): boolean {
-  return standard !== null && (need.required.basis === 'unknown' || need.required.value !== standard || (policy !== 'legacy-numeric' && need.required.basis !== 'label'));
+  return standard !== null && (need.required.basis === 'unknown' || need.required.value !== standard || (policy !== 'legacy-numeric' && need.required.basis !== 'label' && (policy !== 'derived-basis' || need.required.basis !== 'derived')));
 }
 
 // 旧履歴は書き換えず、除外後の明示変更・標準選択・旧方式による復帰までをたどる。
@@ -53,7 +55,7 @@ export function templateNeedInfo(masters: Masters, context: TemplateNeedContext,
   if (!origin || !version) throw new Error('必要明細の生成元を確認できない');
   const rows = version.template.rows.flatMap((row, index) => row.item === need.item && row.unit === need.unit ? [index + 1] : []);
   const standard = origin.origin === 'template' ? templateNeedStandard(masters, plan, version, need.item, need.unit) : null;
-  return { origin: origin.origin, standard, modified: origin.excluded === true || templateNeedModified(need, standard, 'preserve-basis'), rows, plan, version };
+  return { origin: origin.origin, standard, modified: origin.excluded === true || templateNeedModified(need, standard, 'derived-basis'), rows, plan, version };
 }
 
 // 使用可能数は使用済みを差し引いた現物。変更後の必要数だけを差し替える。
@@ -80,7 +82,7 @@ export function calculateTemplateNeedUpdate(input: CalculationInput): { plan: Te
   if (!Number.isSafeInteger(count) || count <= 0) throw new Error('台数は正の安全な整数にする');
   const oldRows = new Map(templateNeedRows(baseline.template, masters, plan.count).map(row => [itemKey(row.item, row.unit), row]));
   const newRows = new Map(templateNeedRows(target.template, masters, count).map(row => [itemKey(row.item, row.unit), row]));
-  const selectedSet = new Set(selected), rows: TemplateNeedUpdateRow[] = [], origins = [...plan.origins];
+  const basis = input.policy === 'derived-basis' ? 'derived' : 'label', selectedSet = new Set(selected), rows: TemplateNeedUpdateRow[] = [], origins = [...plan.origins];
   if (selectedSet.size !== selected.length) throw new Error('選択した明細が重複している');
   for (const origin of plan.origins) {
     const before = needs.get(origin.needId);
@@ -88,13 +90,13 @@ export function calculateTemplateNeedUpdate(input: CalculationInput): { plan: Te
     const key = itemKey(origin.item, origin.unit), next = newRows.get(key), template = origin.origin === 'template';
     const oldStandard = template ? oldRows.get(key)?.required ?? 0 : null;
     const collision = !template && operation.action === 'follow' && next !== undefined;
-    const excluded = input.policy === 'preserve-exclusion' && (origin.excluded === true || input.excluded.has(before.id));
+    const excluded = preservesExclusion(input.policy) && (origin.excluded === true || input.excluded.has(before.id));
     const manual = excluded || templateNeedModified(before, oldStandard, input.policy);
     const selectable = manual || collision, chosen = selectedSet.has(before.id);
     if (chosen && !selectable) throw new Error(`必要明細 ${before.id} は選択による適用の対象ではない`);
     const apply = template ? !manual || chosen : collision && chosen;
     const standard = next?.required ?? 0, newStandard = template || collision ? standard : null;
-    const after: Need = apply ? { ...before, required: { basis: 'label', value: standard }, source: target.template.name, revision: target.id } : before;
+    const after: Need = apply ? { ...before, required: { basis, value: standard }, source: target.template.name, revision: target.id } : before;
     rows.push({ key: before.id, item: before.item, unit: before.unit, before, after, oldStandard, newStandard, manual, selectable, selected: chosen, added: false, removed: template && next === undefined, collision, originBefore: origin.origin, originAfter: collision && chosen ? 'template' : origin.origin });
     newRows.delete(key);
   }
@@ -103,13 +105,13 @@ export function calculateTemplateNeedUpdate(input: CalculationInput): { plan: Te
   for (const row of newRows.values()) {
     const id = `${eventId}-n${++added}`;
     if (needs.has(id)) throw new Error(`必要明細ID ${id} は使用済み`);
-    const after: Need = { id, project: { kind: 'case', id: plan.project }, item: row.item, unit: row.unit, required: { basis: 'label', value: row.required }, dueDate: dueDate ? needs.get(dueDate.needId)?.dueDate ?? null : null, source: target.template.name, revision: target.id };
+    const after: Need = { id, project: { kind: 'case', id: plan.project }, item: row.item, unit: row.unit, required: { basis, value: row.required }, dueDate: dueDate ? needs.get(dueDate.needId)?.dueDate ?? null : null, source: target.template.name, revision: target.id };
     rows.push({ key: `new:${itemKey(row.item, row.unit)}`, item: row.item, unit: row.unit, before: null, after, oldStandard: 0, newStandard: row.required, manual: false, selectable: false, selected: false, added: true, removed: false, collision: false, originBefore: null, originAfter: 'template' });
   }
   if (selected.some(key => !rows.some(row => row.key === key && row.selectable))) throw new Error('選択した必要明細が対象にない');
   if (rows.length > 1000) throw new Error('案件の必要明細は保持分も含め1,000件以下にする');
   for (const [index, row] of rows.entries()) {
-    const excluded = input.policy === 'preserve-exclusion' && !row.selected && (plan.origins[index]?.excluded === true || input.excluded.has(row.after.id));
+    const excluded = preservesExclusion(input.policy) && !row.selected && (plan.origins[index]?.excluded === true || input.excluded.has(row.after.id));
     origins[index] = { needId: row.after.id, item: row.item, unit: row.unit, origin: row.originAfter, ...(excluded ? { excluded: true as const } : {}) };
   }
   const changes = rows.filter(row => row.before === null || row.before.required.basis !== row.after.required.basis || row.before.required.value !== row.after.required.value || row.before.source !== row.after.source || row.before.revision !== row.after.revision).map(row => ({ before: row.before, after: row.after }));

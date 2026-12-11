@@ -14,9 +14,10 @@ const planKey = (plan: TemplateNeedPlan): string => JSON.stringify([planHeaderKe
 const fail = (): never => { throw new Error('生成した必要明細・計画・版と履歴が一致しない'); };
 
 function expectedNeeds(template: ReceiptTemplate, ledger: Ledger, event: Extract<SupplyEvent, { kind: 'templateNeeds'; action: 'generate' }>, plan: TemplateNeedPlan, offset: number): Need[] {
-  const dueDate = event.changes[0]?.after.dueDate ?? null;
+  // この版より前の生成は「表示の数」で記録している。一つの生成の中では同じ根拠にそろう。
+  const dueDate = event.changes[0]?.after.dueDate ?? null, basis = event.changes[0]?.after.required.basis === 'derived' ? 'derived' : 'label';
   return templateNeedRows(template, ledger.masters, plan.count).map((row, index) => ({ id: `${event.eventId}-n${offset + index + 1}`, project: { kind: 'case', id: plan.project }, item: row.item, unit: row.unit,
-    required: { basis: 'label', value: row.required }, dueDate, source: template.name, revision: plan.version }));
+    required: { basis, value: row.required }, dueDate, source: template.name, revision: plan.version }));
 }
 
 function introduceVersions(event: Extract<SupplyEvent, { kind: 'templateNeeds'; action: 'generate' | 'follow' }>, ledger: Ledger, templates: ReadonlyMap<string, ReceiptTemplate>, versions: Map<string, TemplateNeedVersion>, contents: Set<string>, referenced: readonly string[]): void {
@@ -66,10 +67,10 @@ function updating(event: Extract<SupplyEvent, { kind: 'templateNeeds'; action: '
     if (!event.reason.trim() || after.count === before.count) fail();
     operation = { action: 'recalculate', count: after.count };
   }
-  if (event.calculationPolicy !== undefined && event.calculationPolicy !== 'preserve-basis' && event.calculationPolicy !== 'preserve-exclusion') fail();
-  const excluded = event.calculationPolicy === 'preserve-exclusion' ? templateNeedExcludedIds(log, before.project, event.eventId) : new Set<string>();
+  if (event.calculationPolicy !== undefined && event.calculationPolicy !== 'preserve-basis' && event.calculationPolicy !== 'preserve-exclusion' && event.calculationPolicy !== 'derived-basis') fail();
+  const excluded = event.calculationPolicy === 'preserve-exclusion' || event.calculationPolicy === 'derived-basis' ? templateNeedExcludedIds(log, before.project, event.eventId) : new Set<string>();
   const expected = calculateTemplateNeedUpdate({ masters: ledger.masters, plan: before, baseline, needs, eventId: event.eventId, selected: event.selected, operation, policy: event.calculationPolicy ?? 'legacy-numeric', excluded });
-  if (event.action === 'follow' && event.targetVersion === before.version && !expected.rows.some(row => row.collision && row.selected)) fail();
+  if (event.action === 'follow' && event.targetVersion === before.version && !expected.rows.some(row => row.collision && row.selected) && expected.changes.length === 0) fail();
   if (planKey(after) !== planKey(expected.plan) || event.changes.length !== expected.changes.length) fail();
   for (const [index, change] of expected.changes.entries()) {
     const actual = event.changes[index] ?? fail();
@@ -85,7 +86,7 @@ function editing(event: Extract<SupplyEvent, { kind: 'templateNeeds'; action: 'e
   const currentPlan = plans.get(beforePlan.project) ?? fail(), after = change.after;
   if (event.planFormat === 'delta' ? planHeaderKey(beforePlan) !== planHeaderKey(currentPlan) : planKey(event.plansBefore[0]) !== planKey(currentPlan)) fail();
   if (after.project.id !== beforePlan.project) fail();
-  checkNeedFields(after); checkNeedQuantity(ledger.masters, after, after.required);
+  checkNeedFields(after); checkNeedQuantity(ledger.masters, after, after.required, change.before?.required ?? null);
   let expectedPlan = currentPlan;
   if (event.editKind === 'add') {
     const item = own(ledger.masters.items, after.item);

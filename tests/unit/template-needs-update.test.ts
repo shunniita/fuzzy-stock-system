@@ -23,10 +23,10 @@ test.each(['counted', 'approximate'] as const)('根拠だけを%sへ変えた明
     const preview = action === 'follow' ? buildTemplateNeedFollow(current, meta('next'), '000007', []) : buildTemplateNeedRecalculation(current, meta('next'), '000007', 20, [], reason);
     expect(preview.rows[0]).toMatchObject({ manual: true, selectable: true, selected: false, after: { required: { basis, value: 20 } } });
     const off = action === 'follow' ? followTemplateNeeds(current, meta('next'), '000007', []) : recalculateTemplateNeeds(current, meta('next'), '000007', 20, [], reason);
-    expect(off.supply.log.at(-1)).toMatchObject({ calculationPolicy: 'preserve-exclusion' });
+    expect(off.supply.log.at(-1)).toMatchObject({ calculationPolicy: 'derived-basis' });
     expect(parse(serialize(initial(off.ledger, off.supply))).supply).toEqual(off.supply);
     const on = action === 'follow' ? followTemplateNeeds(current, meta('next'), '000007', ['op2-n1']) : recalculateTemplateNeeds(current, meta('next'), '000007', 20, ['op2-n1'], reason);
-    expect(on.supply.needs['op2-n1']?.required).toEqual({ basis: 'label', value: action === 'follow' ? 30 : 40 });
+    expect(on.supply.needs['op2-n1']?.required).toEqual({ basis: 'derived', value: action === 'follow' ? 30 : 40 });
   }
 });
 
@@ -84,14 +84,14 @@ test('5.1–5.4 旧標準で手修正を判定し、新標準と同じ現在値�
 
 test('5.1–5.4 通常行は自動更新し、手修正・不明行は選択したときだけlabel標準へ置き換える', () => {
   const base = generated(), normal = recalculateTemplateNeeds(base, meta('op3'), '000007', 20, [], reason);
-  expect(normal.supply.needs['op2-n1']?.required).toEqual({ basis: 'label', value: 40 });
+  expect(normal.supply.needs['op2-n1']?.required).toEqual({ basis: 'derived', value: 40 });
   let state = editTemplateNeeds(base, meta('manual'), '000007', { kind: 'change', needId: 'op2-n1', required: { basis: 'unknown', value: null } }, '架空の不明');
   state = editTemplateNeeds(state, meta('custom'), '000007', { kind: 'add', item: 'Q', unit: '個', required: { basis: 'counted', value: 9 }, dueDate: null }, '架空の独自追加');
   const off = recalculateTemplateNeeds(state, meta('off'), '000007', 20, [], reason);
   expect(off.supply.needs['op2-n1']?.required).toEqual({ basis: 'unknown', value: null });
   expect(off.supply.needs['custom-n1']).toEqual(state.supply.needs['custom-n1']);
   const on = recalculateTemplateNeeds(state, meta('on'), '000007', 20, ['op2-n1'], reason);
-  expect(on.supply.needs['op2-n1']?.required).toEqual({ basis: 'label', value: 40 });
+  expect(on.supply.needs['op2-n1']?.required).toEqual({ basis: 'derived', value: 40 });
   expect(on.supply.needs['custom-n1']).toEqual(state.supply.needs['custom-n1']);
 });
 
@@ -147,7 +147,7 @@ test('6.4 手修正は追従前標準で判定し、数量不明も未選択保�
   const preview = buildTemplateNeedFollow(state, meta('op4'), '000007', []);
   expect(preview.rows[0]).toMatchObject({ manual: true, oldStandard: 20, newStandard: 30, selected: false, after: { required: { basis: 'unknown', value: null } } });
   expect(followTemplateNeeds(state, meta('off'), '000007', []).supply.needs['op2-n1']?.required.value).toBeNull();
-  expect(followTemplateNeeds(state, meta('on'), '000007', ['op2-n1']).supply.needs['op2-n1']?.required).toEqual({ basis: 'label', value: 30 });
+  expect(followTemplateNeeds(state, meta('on'), '000007', ['op2-n1']).supply.needs['op2-n1']?.required).toEqual({ basis: 'derived', value: 30 });
 });
 
 test('6.2, 6.4 外注化B/C→Xは削除行を0標準で残し、手修正を保持し新規行を追加する', () => {
@@ -178,7 +178,7 @@ test.each([7, 30])('6.5 custom数量%sは同版でも衝突を毎回提示し、
   }
   expect(() => followTemplateNeeds(off, meta('op5'), '000007', [])).toThrow('選ぶ');
   const on = followTemplateNeeds(off, meta('op5'), '000007', ['custom-n1']);
-  expect(on.supply.needs['custom-n1']).toMatchObject({ required: { basis: 'label', value: 30 }, source: '架空標準セット', revision: 'op4-v1', dueDate: '2026-11-12' });
+  expect(on.supply.needs['custom-n1']).toMatchObject({ required: { basis: 'derived', value: 30 }, source: '架空標準セット', revision: 'op4-v1', dueDate: '2026-11-12' });
   expect(on.supply.templateNeeds['000007']?.origins[1]?.origin).toBe('template');
   expect(on.supply.log.at(-1)).toMatchObject({ targetVersion: 'op4-v1', versions: [], selected: ['custom-n1'] });
   expect(() => followTemplateNeeds(on, meta('op6'), '000007', [])).toThrow('適用済み');

@@ -28,7 +28,7 @@ describe('要件2 不足候補', () => {
     const v = view(l, needOf());
     expect(v.judgement).toEqual({ kind: 'ledger' });
     expect(v.shortage).toBe(2);
-    expect(v.aux).toEqual({ required: 100, used: 0, usable: 98, onHand: 100 });
+    expect(v.aux).toEqual({ required: 100, used: 0, removed: 0, assembled: 0, usable: 98, onHand: 100 });
     expect(v.shortfall).toBe(0);
     expect(v.excluded).toHaveLength(1);
     expect(v.excluded[0]).toMatchObject({ reasons: ['defective'] });

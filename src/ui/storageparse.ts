@@ -1,11 +1,11 @@
 import type { Cause, EventDetail, Issue, Ledger, LedgerEvent, Lot, MasterChange, Meta, Process, Project, Stage, Stop, TrialReview } from '../domain/ledger.ts';
 import { checkedConsumable, checkPackagingUnits, checkedUnitSteps, integerUnitSteps, inputStepOf, own, quantityStepOf, requireConsistentItemPrecisions, fixedMasters, reservedCaseIds, type ConsumableSetting, type ActorMaster, type CaseMaster, type ItemMaster, type LocationMaster, type Master, type Masters, type Packaging, type PerBox, type ProcessMaster, type ScopeEntry, type Source } from '../domain/masters.ts';
 import type { Basis, Numeric, Observation, Quantity, Term, UnknownQuantity } from '../domain/quantity.ts';
-import type { Arrival, Declaration, Need, Reply, Request, Supply, SupplyDetail, SupplyEvent } from '../domain/supply.ts';
+import type { Arrival, Declaration, Need, NeedBasis, NeedQuantity, Reply, Request, Supply, SupplyDetail, SupplyEvent } from '../domain/supply.ts';
 import type { OpEntry, Pending, SaveCheck, Snapshot, UnitState } from './storage.ts';
 import { isReviewFingerprint, isReviewOperation, parseConflictReviews, reviewOpLabel, reviewPendingValues, type ConflictReview } from './conflictrecord.ts';
 import { readCode, type CodeReference, type Scan } from '../domain/code.ts';
-import { legacyProcesses, requireConsistentProcesses, validateOpenLinks, validateReworkLinks } from '../domain/ledger.ts';
+import { legacyProcesses, requireConsistentProcesses, validateOpenLinks, validateRemovals, validateReworkLinks } from '../domain/ledger.ts';
 import { readNeedRow, validateNeedImports, type NeedImportDetail, type NeedImportInput } from '../domain/need-import.ts';
 import { checkAlternativeSource, validateAlternativeRecords, type AlternativeRecord } from '../domain/alternative-record.ts';
 import { validateScalar, validateSignedScalar, type Step } from '../domain/scalar.ts';
@@ -20,6 +20,7 @@ import { assemblyRecipeRowLimit, assemblyRecipeTreeRowLimit } from '../domain/as
 import { requireConsistentItemSettings } from '../domain/masters.ts';
 import { initialPackaging } from '../domain/master-edit.ts';
 import { validateTemplateNeeds } from '../domain/template-needs-validation.ts';
+import { checkManualNeedBases } from '../domain/supply.ts';
 import { parseTemplateNeed, parseTemplateNeedDetail, parseTemplateNeedPlan } from './template-needs-parse.ts';
 
 type Decoder<T> = (value: unknown, path: string) => T;
@@ -105,6 +106,7 @@ const timeOrNull: Decoder<string | null> = (v, p) => nullable(v, p, time);
 const countOrNull: Decoder<number | null> = (v, p) => nullable(v, p, amount);
 const strings: Decoder<string[]> = (v, p) => array(v, p, string);
 const basis: Decoder<Basis> = (v, p) => oneOf(v, p, ['counted', 'label', 'approximate', 'unknown']);
+const needBasis: Decoder<NeedBasis> = (v, p) => oneOf(v, p, ['counted', 'label', 'approximate', 'unknown', 'derived']);
 const holdReason: Decoder<Lot['holds'][number]> = (v, p) => oneOf(v, p, ['defective', 'usabilityCheck', 'returnPending', 'spare']);
 const inclusion: Decoder<'included' | 'notIncluded' | 'unknown' | null> = (v, p) => nullable(v, p, (v, p) => oneOf(v, p, ['included', 'notIncluded', 'unknown']));
 const outcome: Decoder<'apply' | 'close'> = (v, p) => oneOf(v, p, ['apply', 'close']);
@@ -114,6 +116,11 @@ function basisValue(o: Record<string, unknown>, path: string): { basis: Basis; v
   const b = field(o, 'basis', path, basis);
   const value = b === 'unknown' ? oneOfNull(o.value, `${path}.value`) : field(o, 'value', path, amount);
   return { basis: b, value };
+}
+
+function needQuantity(o: Record<string, unknown>, path: string): NeedQuantity {
+  const b = field(o, 'basis', path, needBasis);
+  return { basis: b, value: b === 'unknown' ? oneOfNull(o.value, `${path}.value`) : field(o, 'value', path, amount) };
 }
 
 function oneOfNull(value: unknown, path: string): null {
@@ -373,7 +380,7 @@ function masterChange(value: unknown, path: string, version: number): MasterChan
 }
 
 function eventDetail(o: Record<string, unknown>, path: string, table: QuantityTable | null, version: number): EventDetail {
-  const kind = oneOf<EventDetail['kind']>(o.kind, `${path}.kind`, ['alternativeRecord', 'register', 'move', 'merge', 'master', 'identify', 'adopt', 'assignProject', 'recount', 'hold', 'release', 'resolve', 'correctTime', 'declare', 'provisional', 'start', 'void', 'stop', 'stopUpdate', 'resume', 'use', 'handover', 'split', 'open', 'stage', 'transfer', 'rework', 'reworkPart']);
+  const kind = oneOf<EventDetail['kind']>(o.kind, `${path}.kind`, ['alternativeRecord', 'register', 'move', 'merge', 'master', 'identify', 'adopt', 'assignProject', 'recount', 'hold', 'release', 'resolve', 'correctTime', 'declare', 'removeDefect', 'provisional', 'start', 'void', 'stop', 'stopUpdate', 'resume', 'use', 'handover', 'split', 'open', 'stage', 'transfer', 'rework', 'reworkPart']);
   switch (kind) {
     case 'alternativeRecord': return alternativeRecord(o, path, version);
     case 'register': case 'move': case 'merge': return { kind };
@@ -391,6 +398,12 @@ function eventDetail(o: Record<string, unknown>, path: string, table: QuantityTa
     case 'declare': return { kind, lotId: field(o, 'lotId', path, string), note: field(o, 'note', path, string) };
     case 'provisional': return { kind, direction: oneOf(o.direction, `${path}.direction`, ['found', 'removed']), item: field(o, 'item', path, textOrNull), location: field(o, 'location', path, textOrNull), ...basisValue(o, path), note: field(o, 'note', path, string) };
     case 'start': return { kind, lotId: field(o, 'lotId', path, string), materials: field(o, 'materials', path, strings) };
+    case 'removeDefect': {
+      exactKeys(o, [...eventMetaKeys(o, version), 'changes', 'project', 'item', 'unit', 'value', 'reason', 'keptLotId'], path);
+      const value = field(o, 'value', path, amount);
+      if (value <= 0) return invalid(path, '取り外しには正の数が必要');
+      return { kind, project: field(o, 'project', path, project), item: field(o, 'item', path, nonblank), unit: field(o, 'unit', path, nonblank), value, reason: field(o, 'reason', path, nonblank), keptLotId: field(o, 'keptLotId', path, textOrNull) };
+    }
     case 'reworkPart': return reworkPart(o, path, version);
     case 'void': return { kind, targetEventId: field(o, 'targetEventId', path, string), lotId: field(o, 'lotId', path, string), reason: field(o, 'reason', path, string), applied: field(o, 'applied', path, boolean) };
     case 'stop': return { kind, stop: field(o, 'stop', path, stop) };
@@ -699,6 +712,7 @@ function ledger(value: unknown, path: string, table: QuantityTable | null, versi
   validateSplitLineage(decoded, path);
   validateReworkLinks(decoded);
   validateOpenLinks(decoded);
+  validateRemovals(decoded);
   // 手直しの由来の照合が先に具体的な理由を示すよう、工程の整合は後で確かめる。
   requireConsistentProcesses(decoded);
   for (const event of decoded.history) {
@@ -715,7 +729,7 @@ function need(value: unknown, path: string): Need {
   const o = record(value, path);
   const p = field(o, 'project', path, project);
   if (p.kind !== 'case') return invalid(`${path}.project`, '必要明細には案件・用途が必要');
-  return { id: field(o, 'id', path, string), project: p, item: field(o, 'item', path, string), unit: field(o, 'unit', path, string), required: basisValue(record(o.required, `${path}.required`), `${path}.required`), dueDate: nullable(o.dueDate, `${path}.dueDate`, date), source: field(o, 'source', path, string), revision: field(o, 'revision', path, string) };
+  return { id: field(o, 'id', path, string), project: p, item: field(o, 'item', path, string), unit: field(o, 'unit', path, string), required: needQuantity(record(o.required, `${path}.required`), `${path}.required`), dueDate: nullable(o.dueDate, `${path}.dueDate`, date), source: field(o, 'source', path, string), revision: field(o, 'revision', path, string) };
 }
 
 function declaration(value: unknown, path: string): Declaration {
@@ -1038,6 +1052,7 @@ function checkLedgerPrecision(ledger: Ledger, memo: PrecisionMemo, count: CountC
       case 'stop': checkStop(e.stop); break;
       case 'stopUpdate': { const ref = own(ledger.stops, e.stopId) ?? noTarget; count(e.previous, ref); count(e.affected, ref); break; }
       case 'reworkPart': if (e.action === 'discard') count(e.value, e); break;
+      case 'removeDefect': count(e.value, e); break;
       default: break;
     }
   }
@@ -1133,7 +1148,7 @@ export function decodeSnapshot(value: unknown): Snapshot {
   validatePrecision(decodedLedger, decodedSupply, precisionMemo(), path);
   validateAlternativeRecords(decodedLedger, decodedSupply);
   validateReceiptTemplates(decodedLedger, decodedSupply);
-  validateTemplateNeeds(decodedLedger, decodedSupply);
+  validateTemplateNeeds(decodedLedger, decodedSupply); checkManualNeedBases(decodedSupply);
   validateUsageEstimates(decodedLedger, decodedSupply);
   validateReceipts(decodedSupply);
   validateRequests(decodedSupply);
@@ -1155,7 +1170,7 @@ function unitState(value: unknown, path: string, table: QuantityTable | null, ve
   validatePrecision(decodedLedger, decodedSupply, memo, path);
   validateAlternativeRecords(decodedLedger, decodedSupply);
   validateReceiptTemplates(decodedLedger, decodedSupply);
-  validateTemplateNeeds(decodedLedger, decodedSupply);
+  validateTemplateNeeds(decodedLedger, decodedSupply); checkManualNeedBases(decodedSupply);
   validateUsageEstimates(decodedLedger, decodedSupply);
   validateReceipts(decodedSupply);
   validateRequests(decodedSupply);

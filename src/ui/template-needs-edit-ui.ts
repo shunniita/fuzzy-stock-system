@@ -2,7 +2,7 @@ import { own } from '../domain/masters.ts';
 import { checkField, choiceField, h, textField, type Values } from './dom.ts';
 import { amountFields } from './fields.ts';
 import { itemRef, projectText } from './format.ts';
-import { needQuantityText } from './supply-format.ts';
+import { derivedBasisLabel, needQuantityText } from './supply-format.ts';
 import type { Ctx, State, UiOp } from './supply-ui.ts';
 import { prepareTemplateNeedChange, templateNeedChangeInput } from './template-needs-edit-preview.ts';
 import { currentTemplateVersionText, templateNeedSurplusViewOf, templateNeedVersionText } from './template-needs-format.ts';
@@ -44,6 +44,9 @@ function changeFields(ctx: Ctx, nextOpId: () => string, preflight: (form: HTMLFo
       specific.append(textField('needDue', '必要日（省略可）', 'date'), textField('needSource', '元資料'), textField('needRevision', '改訂'));
       specific.querySelector<HTMLSelectElement>('[name=need]')!.addEventListener('change', () => {
         const need = own(ctx.supply().needs, specific.querySelector<HTMLSelectElement>('[name=need]')!.value);
+        // 「セットから算出」は手で選ぶ根拠ではないので、その明細の今の根拠のときだけ選択肢に出す（必要日などだけを直すため）。
+        specific.querySelector('[name=basis] option[value=derived]')?.remove();
+        if (need?.required.basis === 'derived') specific.querySelector('[name=basis]')!.append(h('option', { value: 'derived' }, derivedBasisLabel));
         for (const [name, value] of Object.entries({ basis: need?.required.basis ?? '', value: need?.required.value?.toString() ?? '', needDue: need?.dueDate ?? '', needSource: need?.source ?? '', needRevision: need?.revision ?? '' })) {
           specific.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${name}]`)!.value = value;
         }

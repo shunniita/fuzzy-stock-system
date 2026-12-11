@@ -50,7 +50,7 @@ describe('Task2.2 保存版と生成済み案件の旧入口保護', () => {
     expect(s.ledger.masters.cases['000007']?.code).toBe('000007');
     expect(s.supply.log.filter(e => e.kind === 'templateNeeds')).toHaveLength(1);
     expect(s.supply.templateNeeds['000007']).toMatchObject({ initialVersion: 'gen-v1', count: 10 });
-    expect(s.supply.needs['gen-n1']?.required).toEqual({ basis: 'label', value: 20 });
+    expect(s.supply.needs['gen-n1']?.required).toEqual({ basis: 'derived', value: 20 });
     expect(targetsOf(saved(), s)).toEqual(['案件000007', '必要明細gen-n1']);
   });
   const corruptions: [string, (value: ReturnType<typeof wire>) => void][] = [
@@ -194,11 +194,12 @@ describe('Task2.2 保存版と生成済み案件の旧入口保護', () => {
   });
   test('生成明細を候補に持つ取込保留は読めるが、applyで変更する履歴は拒否する', () => {
     const value = wire(), current = value.supply.needs['gen-n1'];
-    const row: NeedRow = { format: 'fuzzy-stock-need-row', version: 1, source: current.source, line: '001', revision: current.revision, previousRevision: null, caseCode: '000007', itemCode: 'P', unit: current.unit, required: current.required, dueDate: current.dueDate };
+    const row: NeedRow = { format: 'fuzzy-stock-need-row', version: 1, source: current.source, line: '001', revision: current.revision, previousRevision: null, caseCode: '000007', itemCode: 'P', unit: current.unit, required: { basis: 'label', value: current.required.value }, dueDate: current.dueDate };
     value.supply.log.push({ ...meta('held'), itemLabels: { kind: 'legacy-unavailable' }, kind: 'needImport', input: { row, raw: JSON.stringify(row) }, decision: { kind: 'hold', reasons: ['架空の照合待ち'], candidates: ['gen-n1'] } });
     expect(parse(JSON.stringify(value)).supply.needs['gen-n1']).toEqual(current);
     expect(decodePending(envelope(value)).units[0]?.supply.needs['gen-n1']).toEqual(current);
-    value.supply.log.push({ ...meta('apply'), itemLabels: { kind: 'legacy-unavailable' }, kind: 'needImportResolve', importEventId: 'held', reason: '架空の照合', resolution: { kind: 'apply', before: current, after: current } });
+    value.supply.log.push({ ...meta('apply'), itemLabels: { kind: 'legacy-unavailable' }, kind: 'needImportResolve', importEventId: 'held', reason: '架空の照合', resolution: { kind: 'apply', before: current, after: { ...current, required: row.required } } });
+    value.supply.needs['gen-n1'] = { ...current, required: row.required };
     expect(() => parse(JSON.stringify(value))).toThrow('生成');
     expect(() => decodePending(envelope(value))).toThrow('生成');
     expect(readBackup(backup(value)).kind).toBe('unreadable');

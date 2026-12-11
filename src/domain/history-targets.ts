@@ -120,7 +120,8 @@ export function createHistoryTargetCollector(context: HistoryTargetContext) {
         if (event.countedBy !== null) addLedger(frame, event.countedBy);
         return;
       case 'correctTime': addLedger(frame, event.targetEventId); return;
-      case 'void': addLot(frame, event.lotId); addLedger(frame, event.targetEventId); return;
+      case 'void': if (event.lotId !== '') addLot(frame, event.lotId); addLedger(frame, event.targetEventId); return;
+      case 'removeDefect': frame.items.add(event.item); return;
       case 'provisional':
         if (event.item !== null) frame.items.add(event.item);
         return;
