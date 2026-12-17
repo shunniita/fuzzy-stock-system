@@ -24,8 +24,11 @@ test('5.1：同じ元入力を複製した二画面の照合は一件だけ確�
   await waitForApp(copy);
   const copyPanel = copy.locator('#conflict');
   await expect(copyPanel).toContainText('未解消');
+  await expect(copy.locator('#save')).not.toContainText('記録を入力できます');
+  await expect(copy.locator('#save [data-tone=warning]')).toContainText('更新競合の照合');
   await other.reload();
   await waitForApp(other);
+  await expect(other.locator('#save')).not.toContainText('記録を入力できます');
   const panel = other.locator('#conflict');
   await readyToSave(copyPanel, '複製した画面の結果');
   await blockStorage(copy);

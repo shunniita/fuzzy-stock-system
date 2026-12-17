@@ -239,6 +239,30 @@ describe('競合保持Task4.4: 未解消の更新競合の入力があるあい�
     expect(s.state.snapshot.revision).toBe(0);
   });
 
+  test('外部更新後に読めなくなった場合も復元と初期化の確認を開ける', async () => {
+    const s = screen();
+    s.state.stale = true;
+    s.state.saveView = { kind: 'unreadable', reason: '破損' };
+    s.choose(true);
+    const read = fileRead(1);
+    s.input.files = [read.file];
+    read.resolve(); await s.read();
+    expect(s.request).not.toBeNull();
+    s.data.set('fuzzy-stock/head', '破損');
+    expect(await s.request!.confirm()).toBe(true);
+    expect(s.state.saveView.kind).toBe('ready');
+    expect(s.state.stale).toBe(false);
+    const reset = screen();
+    reset.state.stale = true;
+    reset.state.saveView = { kind: 'unreadable', reason: '破損' };
+    reset.resetUnreadable();
+    expect(reset.request).not.toBeNull();
+    // 他画面で読める状態に戻った場合は上書きしない。
+    const before = new Map(reset.data);
+    await expect(reset.request!.confirm()).rejects.toThrow('読み込める記録には通常の初期化');
+    expect(reset.data).toEqual(before);
+  });
+
   test('保存先を読めない状態からの明示復元(unreadable)は適用しない', async () => {
     const s = screen();
     s.state.conflictBlock = block;

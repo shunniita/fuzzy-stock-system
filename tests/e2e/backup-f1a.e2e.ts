@@ -47,6 +47,8 @@ test('AT-28・1.1〜1.7・2.1〜2.4: バックアップを取って記録を足�
   await goTo(page, 'stock');
   await recorded(page, 'register', lot('bk-2', 'P', 'S1', 'counted', '3'), '11:00');
   await expect(row(page, 'bk-2')).toHaveCount(1);
+  await goTo(page, 'management');
+  await expect(notice(page)).toHaveCount(0);
   await pickFile(page, backup.path);
   await expect(confirmation(page)).toContainText('に作成したバックアップ（保管単位1件・履歴2件・未完了の依頼0件）で置き換わる');
   await confirmation(page).getByRole('button', { name: '復元する', exact: true }).click();
@@ -336,4 +338,19 @@ test('FH-F1A-11・4.1: 配信スクリプトが、同梱したSheetJSの本体�
   const license = await request.head('/dist/vendor/xlsx-LICENSE.txt');
   expect(license.status()).toBe(200);
   expect(Number(license.headers()['content-length'])).toBeGreaterThan(10_000);
+});
+
+test('バックアップ作成中に別画面の更新通知が来たら、古い写しをダウンロードしない', async ({ page }) => {
+  await startEmpty(page);
+  await goTo(page, 'management');
+  const before = await storageBytes(page);
+  const downloads: string[] = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  await page.evaluate(() => {
+    document.getElementById('backup-save')!.click();
+    window.dispatchEvent(new StorageEvent('storage', { key: 'fuzzy-stock/head' }));
+  });
+  await expect(notice(page)).toContainText('作成中に台帳の状態が変わったため、バックアップを作らなかった');
+  expect(await storageBytes(page)).toEqual(before);
+  expect(downloads).toEqual([]);
 });

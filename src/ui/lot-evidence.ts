@@ -1,4 +1,5 @@
 import { occurredAtOf, type Ledger, type LedgerEvent } from '../domain/ledger.ts';
+import { own } from '../domain/masters.ts';
 import { receiptStatusOf, requestProgressOf, type Arrival, type ReceiptStatus, type Request, type Supply, type SupplyEvent } from '../domain/supply.ts';
 import { h } from './dom.ts';
 import { eventsOf, eventText, itemRef, jst, projectText } from './format.ts';
@@ -74,8 +75,8 @@ function requestsOf(supply: Supply, lotId: string): RequestEvidence[] {
 }
 
 export function lotEvidenceOf(ledger: Ledger, supply: Supply, lotId: string): LotEvidence | null {
-  if (!ledger.lots[lotId]) return null;
-  const receipt = supply.receipts[lotId];
+  if (!own(ledger.lots, lotId)) return null;
+  const receipt = own(supply.receipts, lotId);
   return {
     sources: sourcesOf(ledger, lotId),
     scans: eventsOf(ledger, lotId).filter(e => e.scan !== undefined),
@@ -110,7 +111,7 @@ function requestPanel(ledger: Ledger, evidence: RequestEvidence, targets: Histor
     h('h5', {}, `依頼${request.id}`),
     h('p', {}, `${projectText(ledger.masters, request.project)}・品目${itemRef(ledger.masters, request.item)}・単位${request.unit}。依頼数量${request.quantity}${request.unit}、依頼先「${request.vendor}」、依頼日${request.requestedOn}。${replyText(request.reply)}。${request.orderConfirmedBy === null ? '注文の確定なし' : '注文の確定済み'}`),
     request.cancelled !== null && h('p', {}, `依頼は取消済み：${request.cancelled.reason}。実受け取りの取消ではない。`),
-    h('p', {}, `この実受け取りから：到着${arrived}${request.unit}・良品${good}${request.unit}${arrivals.length === 0 ? '（過去の対応だけが残っている）' : ''}`),
+    h('p', {}, `この実受け取りから：到着${arrived}${request.unit}・良品${good}${request.unit}${arrived === 0 ? '（過去の対応だけが残っている）' : ''}`),
     supplyHistory(ledger, evidence.history, targets),
   );
 }

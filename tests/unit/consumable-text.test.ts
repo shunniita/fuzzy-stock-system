@@ -33,6 +33,21 @@ const askBox = (s: Supply): Supply =>
   recordRequest(s, fixedMasters, meta('q1', 8), { project: common, item: 'S', unit: '箱', quantity: 1, vendor: '架空の仕入先X', requestedOn: '2026-10-01', reply: { kind: 'none' } });
 
 describe('ネジの欄の文言', () => {
+  test('手元に登録がない0本を実数確認にしない', () => {
+    const lines = linesOf(screws, practiceLedger, emptySupply);
+    expect(lines).toContain('根拠：記録上の数');
+    expect(lines).not.toContain('根拠：数えた数');
+  });
+
+  test('数えた後に使用した残数や複数の保管単位の合計は、補充確認でも計算値として示す', () => {
+    const counted = reg(practiceLedger, 'S1a', 'S', '本', 'counted', 120);
+    expect(linesOf(screws, counted, emptySupply)).toContain('根拠：数えた数');
+    const used = use(counted, meta('u1'), 'S1a', 'counted', 20, '作業');
+    expect(linesOf(screws, used, emptySupply)).toContain('根拠：記録上の数');
+    const combined = reg(counted, 'S2a', 'S', '本', 'counted', 10);
+    expect(linesOf(screws, combined, emptySupply)).toContain('根拠：記録上の数');
+  });
+
   test('任意の袋入り品目の設定・設定前の未換算・基準解除を一覧とExcelへ反映する', () => {
     let l = changeMasters(practiceLedger, meta('item'), { action: 'register', master: { type: 'item', code: 'D', name: '架空袋D', units: ['個', '袋'], unitSteps: { 個: 0.1, 袋: 1 }, trial: true, source: null } });
     expect(consumablesOf(l.masters).map(c => c.item)).not.toContain('D');

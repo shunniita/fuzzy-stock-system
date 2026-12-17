@@ -38,13 +38,15 @@ export function restoreSelectionOf(state: RestoreState, restoreInput: { files: A
   blockedFor: (action: string) => string; clearCodeHolds: () => void;
 }, io: StorageActions & { guard?: (action: () => Promise<void>) => Promise<void> } = direct) {
   const { renderSave, renderAll, useSnapshot, stopUnreadable, blockedFor, clearCodeHolds } = effects;
+  // 既に外部更新を検出した画面からでも、読込不能の復旧画面にいる間だけ確認に進める。
+  const blockedByUpdate = (unreadable: boolean) => state.stale && !(unreadable && state.saveView.kind === 'unreadable');
   function setNotice(text: string, unreadable: boolean): void {
     state.notice = text;
     state.noticeOrigin = unreadable ? 'recovery' : 'management';
   }
   // 初期化と復元で同じ確認・置換の寿命を使う。
   function askReplace(make: (run: () => void | Promise<void>, current: () => Pending | null) => ResetRequest, next: () => RecordContents, unreadable: boolean, done: string, recovery?: RecoveryData): void {
-    if (state.stale) { state.saveView = { kind: 'conflict' }; setNotice(state.conflictBlock ?? savePresentation(state.saveView).lines.join(' '), unreadable); renderSave(); return; }
+    if (blockedByUpdate(unreadable)) { state.saveView = { kind: 'conflict' }; setNotice(state.conflictBlock ?? savePresentation(state.saveView).lines.join(' '), unreadable); renderSave(); return; }
     if (!unreadable && state.conflictBlock !== null) { setNotice(state.conflictBlock, unreadable); renderSave(); return; }
     const selection = ++state.restoreSelection;
     const epoch = state.resetEpoch;
@@ -53,7 +55,7 @@ export function restoreSelectionOf(state: RestoreState, restoreInput: { files: A
     const expected = unreadable ? null : state.snapshot;
     const applyReplacement = (replacement: Snapshot): void => {
       if (selection !== state.restoreSelection || epoch !== state.resetEpoch || state.resetRequest !== request) throw new Error('現在の確認からやり直してください');
-      useSnapshot(replacement); state.pending = null; state.resetEpoch++; state.selectedLot = null; clearCodeHolds();
+      useSnapshot(replacement); state.stale = false; state.pending = null; state.resetEpoch++; state.selectedLot = null; clearCodeHolds();
       state.saveView = { kind: 'ready' }; state.saveError = null; state.message = { kind: 'ok', text: done }; state.notice = null;
       if (!unreadable) setNotice(done, false);
     };
@@ -65,7 +67,7 @@ export function restoreSelectionOf(state: RestoreState, restoreInput: { files: A
     // 読み込み不能の確認は破損したpendingも対象にする。通常の置き換えは未完了を拒否する。
     const execute = async (): Promise<void> => {
       if (selection !== state.restoreSelection || epoch !== state.resetEpoch || state.resetRequest !== request) throw new Error('現在の確認からやり直してください');
-      if (state.stale) throw new Error('別の画面で記録が保存された。再読込してください');
+      if (blockedByUpdate(unreadable)) throw new Error('別の画面で記録が保存された。再読込してください');
       if (!unreadable && state.conflictBlock !== null) throw new Error(state.conflictBlock);
       try {
         contents ??= next();
@@ -140,7 +142,7 @@ export function restoreSelectionOf(state: RestoreState, restoreInput: { files: A
     const epoch = state.resetEpoch;
     const before = state.snapshot;
     const beforePending = state.pending;
-    const current = (): boolean => selection === state.restoreSelection && epoch === state.resetEpoch && before === state.snapshot && beforePending === state.pending && !state.stale;
+    const current = (): boolean => selection === state.restoreSelection && epoch === state.resetEpoch && before === state.snapshot && beforePending === state.pending && !blockedByUpdate(unreadable);
     state.resetRequest = null; state.resetFailure = null;
     restoreInput.value = '';
     if (file === undefined) return;

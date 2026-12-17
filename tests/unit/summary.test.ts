@@ -1,6 +1,8 @@
+import { followupRowsOf } from '../../src/ui/followupview.ts';
+import { requestStateText } from '../../src/ui/supply-format.ts';
 import { fixedMasters } from '../../src/domain/masters.ts';
 import { describe, expect, test } from 'vitest';
-import { correctOccurredAt, practiceLedger, hold, register, split, type Ledger, type Meta, type Project } from '../../src/domain/ledger.ts';
+import { merge, start, changeStage, use, correctOccurredAt, practiceLedger, hold, register, split, type Ledger, type Meta, type Project } from '../../src/domain/ledger.ts';
 import {
   allocateArrival,
   cancelRequest,
@@ -35,6 +37,68 @@ const ask = (s: Supply, id: string, quantity: number, project: Project = b001): 
 const shortBy5 = (): { ledger: Ledger; supply: Supply } => ({ ledger: register(practiceLedger, meta('r1', 8), lotOf('L1'), 'counted', 95), supply: need() });
 
 const summary = (ledger: Ledger, supply: Supply, k: GroupKey = key) => requestSummaryOf(ledger, supply, k);
+
+describe('自作品の手配判定', () => {
+  const process = { id: 'R組立', criterion: 'inspection' } as const;
+  const make = (count: number | null, basis: 'counted' | 'approximate' | 'unknown' = 'counted') =>
+    start(practiceLedger, meta('start'), lotOf('A'), process, basis, count, []);
+
+  test('作業中・確認待ち・完成・一部引渡し・使用を通して、同じ現物を一度だけ見込む', () => {
+    const s = need(5);
+    const working = make(3);
+    const inspecting = changeStage(working, meta('finish', 10), 'A', 'B', 'counted', 2, { kind: 'inspecting', process });
+    const finished = changeStage(inspecting, meta('inspect', 11), 'B', 'C', 'counted', 2, { kind: 'awaitingHandover', process });
+    for (const ledger of [working, inspecting, finished]) {
+      expect(shortageOf(ledger, s, key)).toMatchObject({ shortage: 5, aux: { usable: 0, onHand: 0 } });
+      expect(summary(ledger, s)).toMatchObject({ effectiveShortage: 5, productionCover: 3, toOrder: 2 });
+    }
+    const next = changeStage(finished, meta('pass', 12), 'C', 'D', 'counted', 1, { kind: 'none' });
+    expect(summary(next, s)).toMatchObject({ effectiveShortage: 4, productionCover: 2, toOrder: 2 });
+    const used = use(next, meta('use', 13), 'D', 'counted', 1, '次工程');
+    expect(summary(used, s)).toMatchObject({ effectiveShortage: 4, productionCover: 2, toOrder: 2 });
+  });
+
+  test('未着と自作で賄える分だけを引き、別案件と取り分け品は混ぜない', () => {
+    const s = ask(need(5), 'r', 3);
+    const made = make(3);
+    expect(summary(made, s)).toMatchObject({ toOrder: 0, possiblyUnneeded: ['r'] });
+    expect(summary(made, need(5, 'counted', a001), { ...key, project: a001 }).toOrder).toBe(5);
+    expect(summary(hold(made, meta('hold', 10), 'A', 'defective'), s).toOrder).toBe(2);
+    expect(summary(make(1), s).toOrder).toBe(1);
+  });
+
+  test('製作中に分けて統合した元の行を重複計上せず、未手配の表示も連動する', () => {
+    const divided = split(make(4), meta('split', 10), 'A', 'B', 'counted', 2);
+    const joined = merge(divided, meta('merge', 11), 'B', 'A');
+    expect(summary(joined, need(6)).toOrder).toBe(2);
+    expect(followupRowsOf(joined, need(6), '2026-10-03')[0]?.flags).toContain('未手配');
+    expect(followupRowsOf(joined, need(4), '2026-10-03')[0]?.flags).not.toContain('未手配');
+  });
+
+  test('余分に製作中でも独立の申告分を消さない', () => {
+    const s = declareShortage(need(2), fixedMasters, meta('d'), { ...key, value: 3, reason: '別の不足' });
+    expect(summary(make(10), s)).toMatchObject({ effectiveShortage: 5, productionCover: 2, toOrder: 3 });
+  });
+
+  test('必要明細のない申告は自作品で消さず、引渡し後は在庫だけで賄う', () => {
+    const s = declareShortage(emptySupply, fixedMasters, meta('d'), { ...key, value: 3, reason: '別の不足' });
+    expect(summary(make(5), s)).toMatchObject({ effectiveShortage: 3, productionCover: 0, toOrder: 3 });
+    const finished = register(practiceLedger, meta('finished'), {
+      ...lotOf('C'), stage: { kind: 'awaitingHandover', process },
+    }, 'counted', 3);
+    const next = changeStage(finished, meta('pass', 12), 'C', 'D', 'counted', 3, { kind: 'none' });
+    expect(summary(next, need(5))).toMatchObject({ effectiveShortage: 2, productionCover: 0, toOrder: 2 });
+  });
+
+  test('工程の数量が不明・概算なら発注や取消を勧めない', () => {
+    for (const ledger of [make(null, 'unknown'), make(3, 'approximate')]) {
+      const supply = ask(need(5), 'r', 2);
+      expect(requestStateText(summary(ledger, supply), '個').join(' ')).toContain('手配対象数 保留（自作分の数量確認が必要）');
+      expect(followupRowsOf(ledger, supply, '2026-10-03')[0]?.undecided.join(' ')).toContain('自作分の数量確認が必要');
+      expect(summary(ledger, supply)).toMatchObject({ productionCover: null, toOrder: null, possiblyUnneeded: null });
+    }
+  });
+});
 
 describe('要件4 依頼の四つの数', () => {
   test('4.4: 不足5で依頼する前は手配対象数5。依頼5を記録すると依頼済み5・未着5・手配対象数0（依頼しただけでは在庫は増えない）', () => {

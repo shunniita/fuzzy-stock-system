@@ -3,7 +3,7 @@ import { occurredAtOf, openIssuesOf, processNameAt, productionGroupsOf, producti
 import type { Quantity } from '../domain/quantity.ts';
 import type { Arrival, Need, SupplyEvent } from '../domain/supply.ts';
 import { requestProgressOf } from '../domain/supply.ts';
-import { basisLabel, eventText, holdLabel, itemNameText, itemRef, jst, kindLabel, lastCountText, lastUpdatedOf, locationRef, projectText, quantityText, stageText, totalsOf } from './format.ts';
+import { basisLabel, materialCorrectionText, eventText, holdLabel, itemNameText, itemRef, jst, kindLabel, lastCountText, lastUpdatedOf, locationRef, projectText, quantityText, stageText, totalsOf } from './format.ts';
 import type { Snapshot } from './storage.ts';
 import { needQuantityText, replyText, supplyEventText, supplyOccurredText } from './supply-format.ts';
 import type { Sheet } from './xlsx.ts';
@@ -166,7 +166,7 @@ function correctionOf(ledger: Ledger, e: LedgerEvent): Correction {
       return {
         before: quantityText(e.compared, unitOf(e.lotId)),
         after: `${e.value}${unitOf(e.lotId)}（数えた）`,
-        reason: e.cause.kind === 'unknown' ? '原因不明' : orNone(e.cause.text),
+        reason: e.cause.kind === 'materialCorrection' ? materialCorrectionText(e.cause, unitOf(e.lotId)) : e.cause.kind === 'unknown' ? '原因不明' : orNone(e.cause.text),
         applied: e.applied ? '反映した' : '反映しなかった（確認事項あり）',
       };
     case 'void': {

@@ -12,6 +12,7 @@ import {
   type NewMaster,
   type Process,
 } from '../domain/ledger.ts';
+import { unitsOf } from '../domain/master-edit.ts';
 import { masterTypeDisplayLabel, nextProcessOf, own, unassignedCode, type ItemMaster, type Master, type Masters, type Source } from '../domain/masters.ts';
 import type { Supply } from '../domain/supply.ts';
 import { requestProgressOf } from '../domain/supply.ts';
@@ -73,6 +74,16 @@ const masterOp = (label: string, fields: (masters: Masters) => HTMLElement[], re
   fields: () => fields(ctx.ledger().masters),
   run: (s, m, v) => ({ state: { ...s, ledger: changeMasters(s.ledger, m, request(v, s.ledger.masters), v.checked('confirmed')) } }),
 });
+
+// コードは必須のまま、考えずに済むよう未使用の候補を入れる。書き換えてよい。
+function locationCodeField(ms: Masters): HTMLLabelElement {
+  const used = new Set(Object.values(ms.locations).map((l) => l.code));
+  let n = 1;
+  while (used.has(`場所${n}`)) n++;
+  const node = textField('code', 'コード');
+  node.querySelector('input')!.value = `場所${n}`;
+  return node;
+}
 
 // Number()は0x10・0b11・1e1も整数にしてしまうので、十進の数字だけを1箱あたりの数として読む。
 function perBoxOf(raw: string): number {
@@ -143,7 +154,6 @@ function consumableRequest(v: Values, masters: Masters): MasterRequest {
   return { ...base, setting: { pieceUnit, rule: { threshold: parseScalar(v.text('threshold'), pieceStep), standardOrder: { value: parseScalar(v.text('standardOrderValue'), orderStep), unit } } } };
 }
 
-const unitsOf = (text: string): string[] => text.split(/[、,]/).map((u) => u.trim());
 const unitStepName = (unit: string): string => `unitStep-${unit}`;
 
 // 選んだ最小単位は単位名に結び付けて覚え、単位の欄で削除・並べ替えをしても別の単位へ移さない。
@@ -223,7 +233,7 @@ export function masterOps(ctx: Ctx): Record<string, UiOp> {
         const unitSteps = Object.fromEntries(units.map((u): [string, Step] => [u, v.text(unitStepName(u)) === '0.1' ? 0.1 : 1]));
         return { type: 'item', code: codeOf(v), name: v.text('name'), units, unitSteps, trial: true, source: sourceOf(v) };
       }), ctx),
-    masterLocation: masterOp('場所の登録', () => [textField('code', 'コード'), textField('name', '名称'), choiceField('inScope', '記録の対象', [['true', '記録の対象'], ['false', '記録の対象外']])],
+    masterLocation: masterOp('場所の登録', (ms) => [locationCodeField(ms), textField('name', '名称'), choiceField('inScope', '記録の対象', [['true', '記録の対象'], ['false', '記録の対象外']])],
       register((v) => ({ type: 'location', code: v.text('code'), name: v.text('name'), trial: true, inScope: v.text('inScope') === 'true' })), ctx),
     masterCase: masterOp('案件・用途の登録', () => [...codeFields('品番・コード（文字列のまま保存）'), textField('name', '呼び名（品番・コードがあれば空欄でもよい）'), ...sourceFields()],
       register((v) => ({ type: 'case', code: codeOf(v), name: v.text('name') === '' ? null : v.text('name'), source: sourceOf(v) })), ctx),
@@ -362,7 +372,8 @@ export function mastersPanel(ledger: Ledger, ops: Readonly<Record<string, UiOp>>
     const list = table(`${title}の登録情報`, g.header, rows, g.masters.map(keyOf));
     const extra = g.op === 'masterProcess' ? h('p', {}, `次工程への置き場：${next === null ? '指定なし' : `${next.name}（${next.code}）${next.active ? '' : '（利用停止）'}`}`, ...(Object.hasOwn(ops, 'masterNextProcess') ? [' ', button('次工程への置き場を指定', () => on.open('masterNextProcess'))] : [])) : null;
     const register = Object.hasOwn(ops, g.op) ? button(`${title}を登録`, () => on.open(g.op)) : null;
-    return { ...g, list, box: h('div', {}, list), empty: h('p', {}, `${title}：該当なし`), register, extra, heading: h('h3', {}, title) };
+    const fileImport = g.op === 'masterItem' && Object.hasOwn(ops, 'masterItemImport') ? button('品目をファイルから取り込む', () => on.open('masterItemImport')) : null;
+    return { ...g, list, box: h('div', {}, list), empty: h('p', {}, `${title}：該当なし`), register, fileImport, extra, heading: h('h3', {}, title) };
   });
   const query = h('input', { type: 'search', name: 'master-query' });
   query.value = on.query;
@@ -381,6 +392,7 @@ export function mastersPanel(ledger: Ledger, ops: Readonly<Record<string, UiOp>>
       g.empty.hidden = !shown || !none;
       g.heading.hidden = !shown;
       if (g.register) g.register.hidden = !shown;
+      if (g.fileImport) g.fileImport.hidden = !shown;
       if (g.extra) g.extra.hidden = !shown;
       const node = kindButtons.get(g.kind)!;
       node.textContent = needle === '' ? g.title : `${g.title}（${counts[g.kind]}件）`;
@@ -402,7 +414,7 @@ export function mastersPanel(ledger: Ledger, ops: Readonly<Record<string, UiOp>>
   return [
     h('div', { class: 'filters' }, h('label', {}, '名称・品番・コードで絞り込み', query)),
     h('div', { role: 'group', 'aria-label': '登録情報の種類', class: 'kinds' }, ...kinds.map((k) => kindButtons.get(k)!)),
-    ...groups.flatMap((g) => [g.heading, ...(g.register ? [g.register] : []), g.box, g.empty, ...(g.extra ? [g.extra] : [])]),
+    ...groups.flatMap((g) => [g.heading, ...(g.register ? [g.register] : []), ...(g.fileImport ? [g.fileImport] : []), g.box, g.empty, ...(g.extra ? [g.extra] : [])]),
     h('h3', { id: 'master-selected-h', tabindex: '-1' }, '選んだ登録情報'), choice,
     ...(actions.length === 0 ? [] : [h('div', { role: 'group', 'aria-label': 'この登録情報にできる操作' },
       ...primary.flatMap((key) => actions.filter(([candidate]) => candidate === key)).map(actionButton),

@@ -58,6 +58,7 @@ export const opLabels = {
   returnAck: '返品の受付確認',
   remainder: '開けた物の残り具合',
   masterItem: '品目の登録',
+  masterItemImport: '品目をファイルから取り込む',
   masterLocation: '場所の登録',
   masterCase: '案件・用途の登録',
   masterActor: '担当者の登録',

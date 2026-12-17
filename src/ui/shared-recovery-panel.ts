@@ -25,7 +25,8 @@ export function sharedRecoveryPanel(rows: ArchiveRow[], generation: string, hand
       const withdraw = h('button', { type: 'button', disabled: '' }, '本文を残さず取り下げる');
       ack.addEventListener('change', () => { withdraw.disabled = !ack.checked; });
       withdraw.addEventListener('click', () => handlers.withdraw(row, ack.checked));
-      item.append(select, h('label', { class: 'check' }, ack, '原文を控えた。照合済みとせず、再表示を防ぐ取下げ記録だけを残す'), withdraw);
+      if (row.entry.generation === generation) item.append(select);
+      item.append(h('label', { class: 'check' }, ack, '原文を控えた。照合済みとせず、再表示を防ぐ取下げ記録だけを残す'), withdraw);
     }
     root.append(item);
   }

@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 import { downloadVia, goTo, lot, recorded, startEmpty, waitForApp } from './helpers.ts';
-import { readyToSave } from './conflict-helpers.ts';
 
 for (const source of ['foreign', 'legacy'] as const) test(`FH-SCR-GENERATION: ${source}は原文を控えて取下げ、現在台帳へ照合を記録しない`, async ({ page }) => {
   await startEmpty(page); await goTo(page, 'management');
@@ -24,11 +23,9 @@ for (const source of ['foreign', 'legacy'] as const) test(`FH-SCR-GENERATION: ${
   await expect(row).toContainText('現在と異なる世代。参照用');
   const downloaded = await downloadVia(page, '原文を控える');
   expect(new TextDecoder().decode(downloaded.bytes)).toBe(fixture.raw);
-  await row.getByRole('button', { name: 'この元入力を照合する' }).click();
-  await readyToSave(page.locator('#conflict'), '架空の確認');
-  await expect(page.locator('#conflict').getByRole('button', { name: /で保存する/ })).toBeDisabled();
-  await expect(page.locator('#conflict')).toContainText('世代');
-  await row.locator('summary').click();
+  // 参照用の退避では照合を開始させない。原文の出力と明示取下げだけを許す。
+  await expect(row.locator('button', { hasText: 'この元入力を照合する' })).toHaveCount(0);
+  await expect(page.locator('#conflict').getByRole('button', { name: /で保存する/ })).toHaveCount(0);
   await expect(row.getByRole('button', { name: '本文を残さず取り下げる' })).toBeDisabled();
   await row.getByRole('checkbox').check(); await row.getByRole('button', { name: '本文を残さず取り下げる' }).click();
   await expect(page.locator('#shared-recovery')).toContainText('回収した元入力（0件）');

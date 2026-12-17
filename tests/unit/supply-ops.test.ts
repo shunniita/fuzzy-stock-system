@@ -1,8 +1,10 @@
 import { fixedMasters } from '../../src/domain/masters.ts';
+import { merge } from '../../src/domain/ledger.ts';
 import { describe, expect, test } from 'vitest';
 import { correctOccurredAt, practiceLedger, handOver, hold, recount, register, use, type Ledger, type Meta } from '../../src/domain/ledger.ts';
 import { emptySupply, recordRequest, receivedOf, type Supply } from '../../src/domain/supply.ts';
 import type { Values } from '../../src/ui/dom.ts';
+import { arrivalKey, quantityTargetOf } from '../../src/ui/fields.ts';
 import { recountWithReceiptChoice, supplyOps, type Ctx, type State, type UiOp } from '../../src/ui/supply-ui.ts';
 
 const values = (entries: Record<string, string | boolean>): Values => ({
@@ -28,6 +30,12 @@ const receiveValues = (extra: Record<string, string | boolean> = {}) => ({ newId
 describe('受け取り（依頼への割り当てつき）の操作', () => {
   const state = (): State => ({ ledger: practiceLedger, supply: ask(ask(emptySupply, 'q1', 8), 'q2', 8) });
   const run = (s: State, v: Record<string, string | boolean>) => supplyOps(ctxOf(s))['receive']!.run(s, meta('op10', 9), values(v), undefined);
+
+  test('空行を飛ばした部分成功は最後に保存した行の番号を示す', () => {
+    const r = run(state(), receiveValues({ r2request: 'q1', r2arrived: '2', r2good: '2', r3request: 'q2', r3arrived: '9', r3good: '9' }));
+    expect(r.notice).toContain('2行目まで');
+    expect(r.notice).toContain('op10-a2');
+  });
 
   test('5.1: 受け取りを登録して実際に受け取った数を記録し、行がなくてもよい', () => {
     const r = run(state(), receiveValues());
@@ -124,6 +132,23 @@ describe('受け入れた現物への割り当て・実際に受け取った数�
   };
   const op = (s: State, name: string) => supplyOps(ctxOf(s))[name]!;
 
+  test('区切りを含む割り当ての旧選択値を、先頭の別依頼の訂正に使わない', () => {
+    let s = received();
+    s = { ...s, supply: ask(s.supply, 'q1/a', 10) };
+    for (const [request, id] of [['q1', 'a'], ['q1/a', 'b']] as const) {
+      s = op(s, 'allocate').run(s, meta(id, 10), values({ receipt: 'R1', request, arrived: '10', good: '10' }), undefined).state;
+    }
+    const revise = (arrival: string) => op(s, 'arrivalRevise').run(s, meta('edit', 12), values({ arrival, arrived: '6', good: '6' }), undefined).state;
+    expect(() => revise('q1/a/b')).toThrow('割り当てを選び直す');
+    expect(() => revise('//壊れた選択値')).toThrow('割り当てを選び直す');
+    const key = arrivalKey('q1/a', 'b');
+    expect(key).not.toBe(arrivalKey('q1', 'a/b'));
+    expect(quantityTargetOf(name => name === 'arrival' ? key : null, s.ledger, s.supply, 'good')).toBe(s.supply.requests['q1/a']);
+    const edited = revise(key);
+    expect(edited.supply.requests['q1']?.arrivals[0]?.arrived).toBe(10);
+    expect(edited.supply.requests['q1/a']?.arrivals[0]?.arrived).toBe(6);
+  });
+
   test('受け入れた現物から選んで割り当てできる。上限を超える割り当ては例外（この操作は受け取りを作らないので、全体が未適用）', () => {
     const s = received();
     const r = op(s, 'allocate').run(s, meta('op12', 10), values({ receipt: 'R1', request: 'q1', arrived: '60', good: '60' }), undefined);
@@ -154,6 +179,17 @@ describe('数え直しでの実際に受け取った数の扱い（必須の選�
     return supplyOps(ctxOf(s0))['receive']!.run(s0, meta('op10', 8), values(receiveValues({ basis: 'counted', value: '100' })), undefined).state;
   };
   const wrapped = (s: State) => recountWithReceiptChoice(base, ctxOf(s));
+
+  test('統合先の数え直しは元の受入数を変えず、選択も求めない', () => {
+    const first = withReceipt();
+    const second = supplyOps(ctxOf(first))['receive']!.run(first, meta('op11', 9), values(receiveValues({ newId: 'R2', value: '4' })), undefined).state;
+    const s = { ...second, ledger: merge(second.ledger, meta('op12', 10), 'R2', 'R1') };
+    for (const receiptEffect of ['', 'revise', 'derive']) {
+      const r = wrapped(s).run(s, meta('op13', 11), values({ lot: 'R1', value: '104', receiptEffect }), undefined);
+      expect(receivedOf(r.state.supply, 'R1')).toBe(100);
+      expect(receivedOf(r.state.supply, 'R2')).toBe(4);
+    }
+  });
 
   test('受け取りの元の保管単位を数え直すとき、実際に受け取った数の扱いを選ぶまで記録しない', () => {
     const s = withReceipt();

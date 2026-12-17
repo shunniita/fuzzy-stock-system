@@ -320,11 +320,28 @@ test('4.2: 別ページで保存された後の古い小数の入力は拒否し
   await form(other).locator('[name=occurredAt]').fill('2026-09-29T09:00');
   const stale = await form(other).elementHandle();
   if (stale === null) throw new Error('古い入力欄を保持する');
+  // 同じ保存で届く最後の通知だけを、古い入力の送信後まで遅らせる。
+  const lastNotification = await other.evaluateHandle(() => ({
+    pendingCleared: new Promise<StorageEvent>(resolve => {
+      function hold(event: StorageEvent): void {
+        if (event.key !== 'fuzzy-stock/pending' || event.newValue !== null) return;
+        event.stopImmediatePropagation();
+        window.removeEventListener('storage', hold, true);
+        resolve(event);
+      }
+      window.addEventListener('storage', hold, true);
+    }),
+  }));
   await goTo(page, 'stock');
   await recorded(page, 'register', kg('writer', 'S1', 'counted', '0.7'), '08:00');
   const saved = await stored(page);
+  await lastNotification.evaluate(async state => { await state.pendingCleared; });
   await expect(other.locator('#save')).toContainText('別の画面で記録が保存された');
   await stale.evaluate(node => node.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await expect(other.locator('#input [role=status]')).toContainText('記録していない');
+  await lastNotification.evaluate(async state => {
+    window.dispatchEvent(new StorageEvent('storage', await state.pendingCleared));
+  });
   await expect(other.locator('#input')).toContainText('再読込してください');
   await expect(other.locator('#input')).toContainText('記録していない');
   expect(await stored(other)).toEqual(saved);

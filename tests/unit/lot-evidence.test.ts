@@ -4,6 +4,7 @@ import { readCode } from '../../src/domain/code.ts';
 import { assignProject, beginAlternativeRecord, correctOccurredAt, practiceLedger, merge, move, register, split, start, transferProject, use, voidRecord, type Lot, type Meta } from '../../src/domain/ledger.ts';
 import { allocateArrival, cancelRequest, confirmOrder, emptySupply, receiveLot, recordReply, recordRequest, reviseArrival, reviseReceipt } from '../../src/domain/supply.ts';
 import { lotEvidenceOf } from '../../src/ui/lot-evidence.ts';
+import { initial, parse, serialize } from '../../src/ui/storage.ts';
 
 const meta = (eventId: string, hour = 11): Meta => ({ eventId, actor: '架空入力A', occurredAt: `2026-09-29T${String(hour).padStart(2, '0')}:00:00+09:00`, recordedAt: '2026-10-14T05:20:00+09:00' });
 const lot = (id: string): Pick<Lot, 'id' | 'item' | 'unit' | 'location' | 'project'> => ({ id, item: 'P', unit: '個', location: 'S1', project: { kind: 'case', id: 'A-001' } });
@@ -11,6 +12,21 @@ const source = (entry = '001') => ({ source: '架空原票\n<原文>', entry, or
 const base = () => register(practiceLedger, meta('reg', 9), lot('p'), 'counted', 20);
 const receipt = () => receiveLot(beginAlternativeRecord(practiceLedger, meta('receive', 10), 'receive', source(), ['P']), emptySupply, meta('receive', 10), lot('p'), 'label', 20, '001\n<ラベル>');
 const request = { project: lot('p').project, item: 'P', unit: '個', quantity: 30, vendor: '架空仕入先', requestedOn: '2026-09-29', reply: { kind: 'none' } } as const;
+
+test.each(['constructor', '__proto__', 'toString'])('保管単位 %s の受入履歴は実際に登録した場合だけ表示・訂正・割り当てできる', id => {
+  const supply = recordRequest(emptySupply, fixedMasters, meta('req', 9), request);
+  const ledger = register(practiceLedger, meta('reg', 10), lot(id), 'counted', 20);
+  const assign = (state: Pick<ReturnType<typeof initial>, 'ledger' | 'supply'>) =>
+    allocateArrival(state.ledger, state.supply, meta('assign'), 'req', { receiptLotId: id, arrived: 10, good: 10 });
+  expect(lotEvidenceOf(practiceLedger, supply, id)).toBeNull();
+  for (const state of [{ ledger, supply }, parse(serialize(initial(ledger, supply)))]) {
+    expect(lotEvidenceOf(state.ledger, state.supply, id)?.receipt).toBeNull();
+    expect(() => assign(state)).toThrow('実際に受け取った数の記録がなく');
+    expect(() => reviseReceipt(state.ledger, state.supply, meta('rev'), id, 10, '確認')).toThrow('実際に受け取った数の記録がない');
+  }
+  const received = receiveLot(practiceLedger, supply, meta('receive', 10), lot(id), 'counted', 20);
+  expect(lotEvidenceOf(received.ledger, assign(received), id)?.receipt).toMatchObject({ status: 'confirmed', received: 20 });
+});
 
 function allocated() {
   let { ledger, supply } = receipt();

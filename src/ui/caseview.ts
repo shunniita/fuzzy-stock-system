@@ -1,14 +1,14 @@
 import { own, processRef } from '../domain/masters.ts';
 import { otherOperations, type OperationTarget } from './subject-actions.ts';
 import type { UiOp } from './supply-ui.ts';
-import { openIssuesOf, type Ledger, type Lot } from '../domain/ledger.ts';
+import { openIssuesOf, productionGroupsOf, productionIssuesOf, productionOf, type Ledger, type Lot } from '../domain/ledger.ts';
 import { groupsOf, requestSummaryOf, shortageOf, stopGroupsOf, stopsOf, type GroupKey } from '../domain/shortage.ts';
 import { templateNeedContextOf } from '../domain/template-needs-context.ts';
 import { templateNeedProgressOf, type TemplateNeedProgress } from '../domain/template-needs-progress.ts';
 import { progressUnitOf, progressUsedText, templateNeedVersionText } from './template-needs-format.ts';
 import { needOfGroup, requestProgressOf, sameProject, type Supply } from '../domain/supply.ts';
 import { h } from './dom.ts';
-import { holdLabel, issueLabel, itemRef, locationRef, projectText, quantityText, stageText } from './format.ts';
+import { cumulativeText, holdLabel, issueLabel, itemRef, locationRef, projectText, quantityText, stageText } from './format.ts';
 import { needQuantityText, replyText, requestStateText, shortageLinesText, stopLineText } from './supply-format.ts';
 
 export type CaseDetail = {
@@ -23,6 +23,7 @@ export type CaseDetail = {
     completed: string[];
     shortage: string;
     stops: string[];
+    production: string[];
     status: { needed: boolean; short: boolean; undecidable: boolean; outstanding: boolean };
   }[];
 };
@@ -40,6 +41,15 @@ function lotText(ledger: Ledger, lot: Lot): string {
   ].filter((line) => line !== null).join('・');
 }
 
+// 製造の区画と同じ数を、案件の品目の欄でも読めるようにする。累計は現在の手元数ではないので根拠名を付けない。
+function productionLineText(ledger: Ledger, g: ReturnType<typeof productionGroupsOf>[number]): string {
+  const p = productionOf(ledger, g.process, g.item, g.unit, g.project);
+  const issues = productionIssuesOf(ledger, g).length;
+  return `工程${processRef(ledger.masters, g.process)}：作業中 ${quantityText(p.working, g.unit)}、確認待ち ${quantityText(p.inspecting, g.unit)}／完成（渡す前） ${quantityText(p.awaitingHandover, g.unit)}`
+    + `／工程完了累計 ${cumulativeText(p.completed, g.unit)}／やり直し・修理開始累計 ${cumulativeText(p.reworkStarted, g.unit)}／引渡済み累計 ${cumulativeText(p.handedOver, g.unit)}`
+    + (issues > 0 ? `。確認が必要 ${issues}件：確定した製造の数として断定しない` : '');
+}
+
 export function caseDetailOf(ledger: Ledger, supply: Supply, projectId: string): CaseDetail {
   const project = { kind: 'case', id: projectId } satisfies GroupKey['project'];
   const lots = caseLotsOf(ledger, projectId);
@@ -48,9 +58,12 @@ export function caseDetailOf(ledger: Ledger, supply: Supply, projectId: string):
   for (const key of groupsOf(ledger, supply)) if (sameProject(key.project, project)) add(key.item, key.unit);
   for (const lot of lots) add(lot.item, lot.unit);
   for (const key of stopGroupsOf(ledger)) if (sameProject(key.project, project)) add(key.item, key.unit);
-  // 消したセットの製品は、この案件の計算基準の版が覚えている分だけ数える（要件4.7）。
-  const context = templateNeedContextOf(supply), basis = own(context.versions, own(context.plans, projectId)?.version ?? '')?.template;
-  const products = new Set([...Object.values(supply.receiptTemplates), ...basis ? [basis] : []].flatMap(t => t.product ?? []));
+  // 消したセットも、この案件が生成・追従で採用した版（途中の版を含む）が製品を覚えている。別の案件の版は見ない。
+  const { versions } = templateNeedContextOf(supply);
+  const adopted = new Set(supply.log.flatMap(e => e.kind === 'templateNeeds' && (e.action === 'generate' || e.action === 'follow')
+    ? e.plansAfter.flatMap(p => p !== null && p.project === projectId ? [p.initialVersion, p.version] : []) : []));
+  const ownVersions = [...adopted].flatMap(id => own(versions, id)?.template ?? []);
+  const products = new Set([...Object.values(supply.receiptTemplates), ...ownVersions].flatMap(t => t.product ?? []));
 
   return {
     project: projectId,
@@ -87,6 +100,7 @@ export function caseDetailOf(ledger: Ledger, supply: Supply, projectId: string):
           ...declarations.map((d) => `足りない分の記録 ${d.id}：${d.value === null ? '数が不明' : `${d.value}${d.unit}`}（${d.reason}）、${d.linked ? '自動の不足候補に対応付け済み' : '対応付けなし（別の不足として数える）'}`),
         ].join('\n'),
         stops: stopsOf(ledger, key).map((s) => stopLineText(ledger.masters, s)),
+        production: productionGroupsOf(ledger).filter((g) => g.item === key.item && g.unit === key.unit && sameProject(g.project, project)).map((g) => productionLineText(ledger, g)),
         status: {
           needed: need !== undefined,
           short: shortage.shortage !== null && shortage.shortage > 0,
@@ -109,6 +123,7 @@ export function caseDetailText(detail: CaseDetail): string {
       `未使用の部品：\n${group.unused.length === 0 ? 'なし' : group.unused.join('\n')}`,
       `仕掛品：\n${group.working.length === 0 ? 'なし' : group.working.join('\n')}`,
       `工程完了品：\n${group.completed.length === 0 ? 'なし' : group.completed.join('\n')}`,
+      ...(group.production.length > 0 ? [`工程ごとの数：\n${group.production.join('\n')}`] : []),
       `不足と判定：\n${group.shortage}`,
       `その不足で止まっている作業：\n${group.stops.length === 0 ? '記録なし' : group.stops.join('\n')}`,
     ]),
@@ -200,6 +215,7 @@ export function caseDetailPanel(ledger: Ledger, supply: Supply, projectId: strin
       if (selected.length === 0) list.append(h('li', {}, 'なし'));
       article.append(h('h5', {}, label), list);
     }
+    if (group.production.length > 0) appendLines('工程ごとの数', group.production);
     appendLines('不足と判定', group.shortage.split('\n'));
     appendLines('その不足で止まっている作業', group.stops.length === 0 ? ['記録なし'] : group.stops);
     panel.append(article);

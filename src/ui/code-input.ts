@@ -38,7 +38,7 @@ function matches(scan: Scan, target: HTMLSelectElement, value: string, ledger: L
     case 'item': return item.kind === 'found' && item.active && value === item.id;
     case 'project': return interpreted.kind === 'label' && interpreted.project.kind === 'found' && interpreted.project.active && value === interpreted.project.id;
     case 'lot': {
-      const lot = ledger.lots[value];
+      const lot = own(ledger.lots, value);
       return lot !== undefined && item.kind === 'found' && item.active && lot.item === item.id && (interpreted.kind === 'item' || (interpreted.project.kind === 'found' && interpreted.project.active && projectKey(lot.project) === interpreted.project.id));
     }
     default: return false;
@@ -110,7 +110,7 @@ export function codeInput(form: HTMLFormElement, ledger: Ledger, operation: stri
       const expected = p.kind === 'found' ? p.id : null;
       const selected = targets.flatMap(t => {
         if (t.dataset['codeTarget'] === 'project') return t.value ? [t.value] : [];
-        const lot = t.dataset['codeTarget'] === 'lot' ? ledger.lots[t.value] : undefined;
+        const lot = t.dataset['codeTarget'] === 'lot' ? own(ledger.lots, t.value) : undefined;
         return lot ? [projectKey(lot.project)] : [];
       });
       if ([...selected, ...(holds.project === null ? [] : [holds.project])].some(p => p !== expected)) result.append(h('p', { class: 'error' }, 'ラベルの案件・用途と現在の選択・保持中の案件・用途が異なります。今回の対象を選び、確認してください。'));

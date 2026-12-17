@@ -8,10 +8,11 @@ import { faults, settlementOutcome, unknownSinceOf, type CommitResult, type Pend
 export type Inquiry = ReturnType<typeof inquire>;
 export type SaveView =
   | { kind: 'ready' }
+  | { kind: 'reviewConflict' }
   | { kind: 'saving' }
   | { kind: 'rejected'; reason: string }
   | { kind: 'prompt'; reason: string }
-  | { kind: 'saved'; opId: string }
+  | { kind: 'saved'; opId: string; review?: string }
   | { kind: 'duplicate'; opId: string; remainder?: Extract<CommitResult, { kind: 'duplicate' }>['remainder'] }
   | (Extract<CommitResult, { kind: 'partial' }> & { inquiry: Inquiry | null })
   | { kind: 'failed'; reason: string }
@@ -33,9 +34,9 @@ export function saveTone(view: SaveView, errorNotice: string | null): SaveTone {
   switch (view.kind) {
     case 'unknown': case 'unreadable': case 'replaceUncertain': case 'failed': case 'rejected': return 'error';
     case 'partial': return unknownSinceOf(view.pending) !== null ? 'error' : 'warning';
-    case 'conflict': return 'warning';
+    case 'reviewConflict': case 'conflict': return 'warning';
     case 'duplicate': return view.remainder === undefined ? 'success' : 'warning';
-    case 'saved': return 'success';
+    case 'saved': return view.review ? 'warning' : 'success';
     case 'ready': case 'saving': case 'prompt': return 'info';
     case 'recovered': return view.check.resolution.outcome === 'saved' || view.check.resolution.outcome === 'retried' ? 'success' : 'info';
     case 'settled': {
@@ -121,6 +122,9 @@ export function savePresentation(view: SaveView, errorNotice: string | null = nu
     case 'ready':
       lines = ['記録を入力できます。'];
       break;
+    case 'reviewConflict':
+      lines = ['新しい記録の入力を止めています。下の「更新競合の照合」を先に終えてください。'];
+      break;
     case 'saving':
       lines = ['保存中です。完了までお待ちください。'];
       break;
@@ -129,6 +133,7 @@ export function savePresentation(view: SaveView, errorNotice: string | null = nu
       break;
     case 'saved':
       lines = [`保存した（操作ID：${view.opId}）`];
+      if (view.review) lines.push(view.review);
       break;
     case 'duplicate':
       lines = view.remainder === undefined

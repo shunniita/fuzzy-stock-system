@@ -6,6 +6,45 @@ const supplyLog = (page: Page) => page.locator('#supply');
 const need = { project: 'B-001', item: 'P', unit: '個', basis: 'counted', value: '100', dueDate: '2026-10-10', source: '架空の必要部品一覧', revision: '初版' };
 const request = { project: 'B-001', item: 'P', unit: '個', quantity: '5', vendor: '架空の仕入先X', requestedOn: '2026-10-02', replyKind: 'none', replyDate: '' };
 
+test('判定日の範囲外の年で依頼一覧と警告が壊れない', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await startEmpty(page);
+  await recorded(page, 'requestRecord', { ...request, replyKind: 'estimated', replyDate: '2026-10-03' });
+  await goTo(page, 'supply');
+  const date = page.locator('#supply [name=asOf]');
+  await date.fill('2026-10-04');
+  for (const value of ['0001-01-01', '10000-01-01']) {
+    await date.fill(value);
+    await expect(date).toHaveValue('2026-10-04');
+    await expect(supplyLog(page)).toContainText('到着予定超過');
+    await expect(page.locator('#followup')).toContainText('入荷遅れ');
+  }
+  await date.fill('2026-10-02');
+  await expect(supplyLog(page)).not.toContainText('到着予定超過');
+  expect(errors).toEqual([]);
+});
+
+test('日本時間の日付変更で未着の警告が更新され、指定した判定日は維持される', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-10-03T23:55:00+09:00') });
+  await startEmpty(page);
+  await recorded(page, 'requestRecord', { ...request, replyKind: 'estimated', replyDate: '2026-10-03' });
+  await goTo(page, 'supply');
+  const date = page.locator('#supply [name=asOf]');
+  await expect(date).toHaveValue('2026-10-03');
+  await expect(supplyLog(page)).not.toContainText('到着予定超過');
+  await page.clock.fastForward('06:00');
+  await expect(date).toHaveValue('2026-10-04');
+  await expect(supplyLog(page)).toContainText('到着予定超過');
+  await expect(page.locator('#followup')).toContainText('入荷遅れ');
+  await date.fill('2026-10-02');
+  await page.clock.fastForward('24:00:00');
+  await expect(date).toHaveValue('2026-10-02');
+  await expect(supplyLog(page)).not.toContainText('到着予定超過');
+  await date.fill('');
+  await expect(date).toHaveValue('2026-10-05');
+});
+
 test('6.2: 必要明細・依頼・注文の確定・回答・取消・申告・対応付けを画面から記録でき、履歴に何が起きたか読める。台帳には触れない', async ({ page }) => {
   await startEmpty(page);
   await recorded(page, 'needRegister', need);

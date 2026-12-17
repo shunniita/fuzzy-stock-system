@@ -52,6 +52,11 @@ export function itemNameText(masters: Masters, id: string): string {
   return `${m.name}${m.code === null ? `（${unassignedCode}）` : ''}${m.active ? '' : '（利用停止）'}`;
 }
 
+// 品番・コードのない品目は、呼び名と「品番・コードなし（仮）」で足りるので、「（仮）呼び名」を重ねない。
+export function itemWithRef(masters: Masters, id: string): string {
+  return own(masters.items, id)?.code === null ? itemNameText(masters, id) : `${itemNameText(masters, id)}（${itemRef(masters, id)}）`;
+}
+
 export function trialText(masters: Masters, lot: Pick<Lot, 'item' | 'location'>): string {
   return own(masters.items, lot.item)?.trial && own(masters.locations, lot.location)?.trial ? '試行対象' : '対象外';
 }
@@ -274,6 +279,10 @@ function valueText(basis: Basis, value: number | null, unit: string): string {
   return value === null ? '数が不明' : `${value}${unit}（${basisLabel[basis]}）`;
 }
 
+export function materialCorrectionText(c: Extract<import('../domain/ledger.ts').Cause, { kind: 'materialCorrection' }>, unit: string): string {
+  return `材料使用数の訂正（操作${c.useId}）：${valueText(c.previous.basis, c.previous.value, unit)} → ${valueText(c.basis, c.value, unit)}、理由：${c.text}`;
+}
+
 export function eventText(ledger: Ledger, e: LedgerEvent, targets?: HistoryTargetCollector): string {
   const ids = e.itemLabels.kind === 'recorded' ? Object.keys(e.itemLabels.items)
     : (targets ?? createHistoryTargetCollector({ ledger, supply: null })).ledgerEventItemIds(e);
@@ -362,7 +371,7 @@ function eventDetails(ledger: Ledger, e: LedgerEvent, ref: ItemFormatter, target
       return `${label}：${e.changes.map((c) => `${c.after.id}（${c.before ? locationRef(m, c.before.location) : ''}→${locationRef(m, c.after.location)}${c.after.mergedInto ? `、${c.after.mergedInto}へ` : ''}）${e.kind === 'move' ? scopeNote(m, c.after.location) : ''}`).join('、')}`;
     case 'recount': {
       const unit = lotUnit(e.lotId);
-      const cause = e.cause.kind === 'unknown' ? '原因不明' : `原因：${e.cause.text}`;
+      const cause = e.cause.kind === 'materialCorrection' ? materialCorrectionText(e.cause, unit) : e.cause.kind === 'unknown' ? '原因不明' : `原因：${e.cause.text}`;
       const applied = e.applied ? '' : '・数量に反映していない（確認事項あり）';
       const inclusion = e.inclusion === null ? '' : `・反映済みの操作は${inclusionLabel[e.inclusion]}`;
       const counted = `${e.value}${unit}を数えた（それまでの${quantityText(e.compared, unit)}との差異${differenceText(e.difference, unit)}）`;

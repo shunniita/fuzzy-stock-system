@@ -1,4 +1,5 @@
 import type * as SheetJS from 'xlsx';
+import { itemImportHeaders } from '../domain/item-import-headers.ts';
 
 // 外側のモジュールだけを読み直しても、失敗した依存のURLはブラウザーに残る。本体を別のURLで読み直す。
 async function loadSheetJs(): Promise<typeof SheetJS> {
@@ -103,4 +104,61 @@ export function xlsxOf(sheets: readonly Sheet[]): Uint8Array<ArrayBuffer> {
   const out: unknown = XLSX.write(book, { type: 'array', bookType: 'xlsx', bookSST: true, compression: true });
   if (!(out instanceof ArrayBuffer) && !(out instanceof Uint8Array)) throw new Error('xlsxの書き出しの戻り値が想定と違う');
   return out instanceof ArrayBuffer ? new Uint8Array(out) : Uint8Array.from(out);
+}
+
+const importColumns = new Set<string>(Object.values(itemImportHeaders));
+
+function checkFormula(ws: SheetJS.WorkSheet, address: string, at: SheetJS.CellAddress, headerRow: number): void {
+  const header = ws[XLSX.utils.encode_cell({ r: headerRow, c: at.c })];
+  if (at.r !== headerRow && !importColumns.has(header?.w?.trim() ?? '')) return;
+  throw new Error(`${address}の数式に計算結果がない。Excelで再計算して保存するか、値に置き換える`);
+}
+
+// セルの表示文字（SheetJSのw）だけを使う。書式つきの数値12（0000）は「0012」として読める。数式は計算し直さない。
+export function firstSheetRowsOf(bytes: Uint8Array): { line: number; cells: (string | undefined)[]; blankRowsBefore?: number; errorColumns?: number[] }[] {
+  const book = XLSX.read(bytes, { type: 'array', sheets: 0, cellText: true, cellDates: false, cellFormula: true, sheetStubs: true, cellHTML: false, cellStyles: false });
+  const ws = book.Sheets[book.SheetNames[0] ?? ''];
+  if (!ws?.['!ref']) return [];
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  // 遠くに書式やメモがある場合も、使用範囲全体を長方形に展開しない。
+  const rows = new Map<number, string[]>([[range.s.r, []], [range.e.r, []]]);
+  const errors = new Map<number, number[]>();
+  for (const [address, cell] of Object.entries(ws)) {
+    if (address.startsWith('!')) continue;
+    const at = XLSX.utils.decode_cell(address);
+    if ((cell.f !== undefined || cell.F !== undefined) && cell.v == null) {
+      checkFormula(ws, address, at, range.s.r);
+      continue;
+    }
+    if (cell.t === 'z') continue;
+    const cells = rows.get(at.r) ?? [];
+    if (cell.t === 'e') {
+      const columns = errors.get(at.r) ?? [];
+      columns.push(at.c - range.s.c);
+      errors.set(at.r, columns);
+    }
+    cells[at.c - range.s.c] = cell.w ?? (cell.t === 'e' ? '#ERROR!' : XLSX.utils.format_cell(cell));
+    rows.set(at.r, cells);
+  }
+  const width = range.e.c - range.s.c + 1;
+  const height = range.e.r - range.s.r + 1;
+  const sheetRow = (r: number, cells: string[]) => {
+    const errorColumns = errors.get(r);
+    return { line: r + 1, cells, ...(errorColumns ? { errorColumns } : {}) };
+  };
+  if (width * height <= 32_768) {
+    return Array.from({ length: height }, (_, i) => {
+      const r = range.s.r + i;
+      return sheetRow(r, Object.assign(Array<string>(width).fill(''), rows.get(r)));
+    });
+  }
+  let previous = range.s.r - 1;
+  return [...rows.keys()].sort((a, b) => a - b).map(r => {
+    const blankRowsBefore = r - previous - 1;
+    previous = r;
+    // 見出しだけ空列を埋める。本文は遠くのメモまで全行を展開せず、参照時に空欄を補う。
+    const cells = rows.get(r)!;
+    const values = r === range.s.r ? Array.from(cells, value => value ?? '') : cells;
+    return { ...sheetRow(r, values), blankRowsBefore };
+  });
 }

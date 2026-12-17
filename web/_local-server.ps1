@@ -73,17 +73,18 @@ function Write-HttpResponse {
         [Parameter(Mandatory = $true)] [byte[]]$Body,
         [string]$ContentType = 'text/plain; charset=utf-8',
         [switch]$HeadOnly,
+        [switch]$KeepAlive,
         [string[]]$ExtraHeaders = @()
     )
 
+    $connection = if ($KeepAlive) { @('Connection: keep-alive', 'Keep-Alive: timeout=5') } else { @('Connection: close') }
     $lines = @(
         "HTTP/1.1 $StatusCode $Reason"
         "Content-Type: $ContentType"
         "Content-Length: $($Body.Length)"
         'Cache-Control: no-store'
         'X-Content-Type-Options: nosniff'
-        'Connection: close'
-    ) + $ExtraHeaders + @('', '')
+    ) + $connection + $ExtraHeaders + @('', '')
     $header = [Text.Encoding]::ASCII.GetBytes(($lines -join "`r`n"))
     $Stream.Write($header, 0, $header.Length)
     if (-not $HeadOnly -and $Body.Length -gt 0) {
@@ -102,41 +103,56 @@ function Write-TextResponse {
         [Parameter(Mandatory = $true)] [string]$Reason,
         [Parameter(Mandatory = $true)] [string]$Message,
         [switch]$HeadOnly,
+        [switch]$KeepAlive,
         [string[]]$ExtraHeaders = @()
     )
 
     $body = [Text.Encoding]::UTF8.GetBytes($Message)
     Write-HttpResponse -Stream $Stream -StatusCode $StatusCode -Reason $Reason -Body $body `
-        -ContentType 'text/plain; charset=utf-8' -HeadOnly:$HeadOnly -ExtraHeaders $ExtraHeaders
+        -ContentType 'text/plain; charset=utf-8' -HeadOnly:$HeadOnly -KeepAlive:$KeepAlive -ExtraHeaders $ExtraHeaders
 }
 
 function Handle-Request {
-    param([Parameter(Mandatory = $true)] [Net.Sockets.TcpClient]$Client)
+    param(
+        [Parameter(Mandatory = $true)] [Net.Sockets.TcpClient]$Client,
+        # 待機リストで読み切った要求ヘッダー。-Onceでは空で、ここで読む。
+        [string]$Header
+    )
 
     $stream = $Client.GetStream()
-    $stream.ReadTimeout = 5000
-    $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
-    $requestLine = $reader.ReadLine()
+    if ($Header) {
+        $headerLines = $Header -split "`r?`n"
+        $requestLine = $headerLines[0]
+        $fieldLines = @($headerLines | Select-Object -Skip 1 | Where-Object { $_.Length -gt 0 })
+    }
+    else {
+        $stream.ReadTimeout = 5000
+        $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII, $false, 1024, $true)
+        $requestLine = $reader.ReadLine()
+        $fieldLines = @()
+        if (-not [string]::IsNullOrWhiteSpace($requestLine) -and $requestLine.Length -le 8192) {
+            $headerSize = $requestLine.Length
+            while ($true) {
+                $line = $reader.ReadLine()
+                if ($null -eq $line -or $line.Length -eq 0) { break }
+                $fieldLines += $line
+                $headerSize += $line.Length
+                if ($headerSize -gt 32768) {
+                    Write-TextResponse -Stream $stream -StatusCode 431 -Reason 'Request Header Fields Too Large' -Message 'Headers too large.'
+                    return $false
+                }
+            }
+        }
+    }
     if ([string]::IsNullOrWhiteSpace($requestLine) -or $requestLine.Length -gt 8192) {
         Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Bad request.'
-        return
-    }
-
-    $headerSize = $requestLine.Length
-    while ($true) {
-        $line = $reader.ReadLine()
-        if ($null -eq $line -or $line.Length -eq 0) { break }
-        $headerSize += $line.Length
-        if ($headerSize -gt 32768) {
-            Write-TextResponse -Stream $stream -StatusCode 431 -Reason 'Request Header Fields Too Large' -Message 'Headers too large.'
-            return
-        }
+        return $false
     }
 
     $parts = $requestLine.Split(' ')
     if ($parts.Length -ne 3) {
         Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Bad request.'
-        return
+        return $false
     }
 
     $method = $parts[0].ToUpperInvariant()
@@ -144,21 +160,26 @@ function Handle-Request {
     if ($method -ne 'GET' -and -not $headOnly) {
         Write-TextResponse -Stream $stream -StatusCode 405 -Reason 'Method Not Allowed' -Message 'Only GET and HEAD are supported.' `
             -ExtraHeaders @('Allow: GET, HEAD')
-        return
+        return $false
     }
+
+    # 本体の付いた要求は読み残しが次の要求と混ざるので、応答後に閉じる。
+    $keepAlive = -not $Once -and $parts[2] -eq 'HTTP/1.1' -and -not ($fieldLines | Where-Object {
+            $_ -match '^\s*Connection\s*:.*\bclose\b' -or $_ -match '^\s*Transfer-Encoding\s*:' -or ($_ -match '^\s*Content-Length\s*:' -and $_ -notmatch '^\s*Content-Length\s*:\s*0+\s*$')
+        })
 
     try {
         $requestPath = $parts[1].Split('?')[0]
         $decodedPath = [Uri]::UnescapeDataString($requestPath)
     }
     catch {
-        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid URL.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid URL.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     if ($decodedPath.IndexOf([char]0) -ge 0 -or $decodedPath.Contains(':')) {
-        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid path.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid path.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     $relativePath = $decodedPath.TrimStart('/').Replace('/', [IO.Path]::DirectorySeparatorChar)
@@ -166,32 +187,33 @@ function Handle-Request {
         $candidate = [IO.Path]::GetFullPath((Join-Path $root $relativePath))
     }
     catch {
-        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid path.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Message 'Invalid path.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     if ($candidate -ne $root -and -not $candidate.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        Write-TextResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Message 'Access denied.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Message 'Access denied.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     if (Test-Path -LiteralPath $candidate -PathType Container) {
         $candidate = Join-Path $candidate 'index.html'
     }
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-        Write-TextResponse -Stream $stream -StatusCode 404 -Reason 'Not Found' -Message 'Not found.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 404 -Reason 'Not Found' -Message 'Not found.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     $extension = [IO.Path]::GetExtension($candidate).ToLowerInvariant()
     if (-not $mimeTypes.ContainsKey($extension)) {
-        Write-TextResponse -Stream $stream -StatusCode 415 -Reason 'Unsupported Media Type' -Message 'This file type is not served.' -HeadOnly:$headOnly
-        return
+        Write-TextResponse -Stream $stream -StatusCode 415 -Reason 'Unsupported Media Type' -Message 'This file type is not served.' -HeadOnly:$headOnly -KeepAlive:$keepAlive
+        return $keepAlive
     }
 
     $body = [IO.File]::ReadAllBytes($candidate)
     Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body $body `
-        -ContentType $mimeTypes[$extension] -HeadOnly:$headOnly
+        -ContentType $mimeTypes[$extension] -HeadOnly:$headOnly -KeepAlive:$keepAlive
+    return $keepAlive
 }
 
 $waitingClients = New-Object Collections.ArrayList
@@ -244,62 +266,129 @@ try {
         else {
             # ブラウザーの先行接続は要求を送らないことがある。ヘッダーが揃うまで
             # 保留し、別の接続のCSSや起動moduleの配信を止めない。
+            # 応答後も接続を保持して再利用させる。Windows上のChromiumは新しい接続を張るときに
+            # まれにOSエラー10055で失敗するため、接続の数そのものを減らす（BOOT_NOBUF_ROOT_CAUSE_20261211.md）。
+            $maxWaiting = 64
             if ($waitingClients.Count -eq 0) {
-                [void]$waitingClients.Add(@{ Client = $listener.AcceptTcpClient(); Since = [DateTime]::UtcNow })
+                [void]$waitingClients.Add(@{ Client = $listener.AcceptTcpClient(); IdleSince = [DateTime]::UtcNow; HeaderSince = $null; Seen = 0; Reused = $false })
             }
             while ($listener.Pending()) {
+                if ($waitingClients.Count -ge $maxWaiting) {
+                    $evicted = $false
+                    for ($j = 0; $j -lt $waitingClients.Count; $j++) {
+                        $candidate = $waitingClients[$j]
+                        $evict = $false
+                        try {
+                            if ($candidate.Reused -and $null -eq $candidate.HeaderSince -and $candidate.Client.Client.Available -eq 0) { $evict = $true }
+                        }
+                        catch { $evict = $true }
+                        if ($evict) {
+                            $candidate.Client.Close()
+                            $waitingClients.RemoveAt($j)
+                            $evicted = $true
+                            break
+                        }
+                    }
+                    # 要求が届いている接続や受付直後の接続は保護し、空きができるまで新規受付を保留する。
+                    if (-not $evicted) { break }
+                }
                 $accepted = $listener.AcceptTcpClient()
-                [void]$waitingClients.Add(@{ Client = $accepted; Since = [DateTime]::UtcNow })
+                [void]$waitingClients.Add(@{ Client = $accepted; IdleSince = [DateTime]::UtcNow; HeaderSince = $null; Seen = 0; Reused = $false })
             }
             $client = $null
-            for ($i = $waitingClients.Count - 1; $i -ge 0; $i--) {
+            $header = $null
+            # 古い接続から見る。要求の揃った接続は期限を過ぎていても応答し、閉じるのは
+            # 未使用のまま5秒過ぎた接続と、ヘッダーの受信開始から5秒過ぎた接続だけにする。
+            $i = 0
+            while ($i -lt $waitingClients.Count) {
                 $entry = $waitingClients[$i]
                 $socket = $entry.Client.Client
+                $drop = $false
                 try {
+                    $now = [DateTime]::UtcNow
                     $readable = $socket.Poll(0, [Net.Sockets.SelectMode]::SelectRead)
                     $available = $socket.Available
                     $closed = $readable -and $available -eq 0
-                    if ($closed -or ([DateTime]::UtcNow - $entry.Since).TotalSeconds -ge 5) {
-                        $entry.Client.Close()
-                        $waitingClients.RemoveAt($i)
-                        continue
-                    }
-                    if ($available -eq 0) { continue }
-                    $buffer = New-Object byte[] ([Math]::Min($available, 32769))
-                    $count = $socket.Receive($buffer, 0, $buffer.Length, [Net.Sockets.SocketFlags]::Peek)
-                    $header = [Text.Encoding]::ASCII.GetString($buffer, 0, $count)
-                    if ($header.Contains("`r`n`r`n") -or $header.Contains("`n`n")) {
-                        $client = $entry.Client
-                        $waitingClients.RemoveAt($i)
-                        break
-                    }
-                    if ($count -ge 32769) {
-                        Write-TextResponse -Stream $entry.Client.GetStream() -StatusCode 431 -Reason 'Request Header Fields Too Large' -Message 'Headers too large.'
-                        $entry.Client.Close()
-                        $waitingClients.RemoveAt($i)
+                    $idleExpired = ($now - $entry.IdleSince).TotalSeconds -ge 5
+                    if ($closed -or ($available -eq 0 -and $idleExpired)) { $drop = $true }
+                    elseif ($available -gt 0) {
+                        if ($null -eq $entry.HeaderSince) { $entry.HeaderSince = $now }
+                        if ($null -eq $client) {
+                            $buffer = New-Object byte[] ([Math]::Min($available, 32769))
+                            $count = $socket.Receive($buffer, 0, $buffer.Length, [Net.Sockets.SocketFlags]::Peek)
+                            $peeked = [Text.Encoding]::ASCII.GetString($buffer, 0, $count)
+                            $ends = @(@($peeked.IndexOf("`r`n`r`n"), 4), @($peeked.IndexOf("`n`n"), 2)) | Where-Object { $_[0] -ge 0 } |
+                                ForEach-Object { $_[0] + $_[1] } | Sort-Object
+                            if ($ends) {
+                                # 保持した接続では次の要求が続けて届くので、このヘッダーの分だけを読み取る。
+                                $length = @($ends)[0]
+                                $read = 0
+                                while ($read -lt $length) {
+                                    $received = $socket.Receive($buffer, $read, $length - $read, [Net.Sockets.SocketFlags]::None)
+                                    if ($received -le 0) { throw 'connection closed while reading the header' }
+                                    $read += $received
+                                }
+                                $header = [Text.Encoding]::ASCII.GetString($buffer, 0, $length)
+                                $client = $entry.Client
+                                $waitingClients.RemoveAt($i)
+                                continue
+                            }
+                            $entry.Seen = $available
+                            if ($count -ge 32769) {
+                                Write-TextResponse -Stream $entry.Client.GetStream() -StatusCode 431 -Reason 'Request Header Fields Too Large' -Message 'Headers too large.'
+                                $drop = $true
+                            }
+                            elseif (($now - $entry.HeaderSince).TotalSeconds -ge 5) { $drop = $true }
+                        }
                     }
                 }
-                catch {
+                catch { $drop = $true }
+                if ($drop) {
                     $entry.Client.Close()
                     $waitingClients.RemoveAt($i)
+                    continue
                 }
+                $i++
             }
             if ($null -eq $client) {
-                Start-Sleep -Milliseconds 10
+                # 新しい接続か、データの届いた接続まで待つ。ヘッダーが途中の接続は読み残しで
+                # 常に読み取り可能と出るので選択から外し、短い間隔で見直す。
+                $watch = New-Object Collections.ArrayList
+                $canAccept = $waitingClients.Count -lt $maxWaiting
+                $partial = $false
+                foreach ($entry in $waitingClients) {
+                    try {
+                        $avail = $entry.Client.Client.Available
+                        if (-not $canAccept -and $entry.Reused -and $null -eq $entry.HeaderSince -and $avail -eq 0) { $canAccept = $true }
+                        if ($entry.Seen -gt 0 -and $avail -eq $entry.Seen) { $partial = $true }
+                        else { [void]$watch.Add($entry.Client.Client) }
+                    }
+                    catch { $partial = $true }
+                }
+                if ($canAccept) { [void]$watch.Add($listener.Server) }
+                if ($watch.Count -eq 0) {
+                    Start-Sleep -Milliseconds 10
+                    continue
+                }
+                try { [Net.Sockets.Socket]::Select($watch, $null, $null, $(if ($partial) { 10000 } else { 250000 })) }
+                catch { Start-Sleep -Milliseconds 10 }
                 continue
             }
         }
+        $keepAlive = $false
         try {
-            Handle-Request -Client $client
+            $keepAlive = Handle-Request -Client $client -Header $header
         }
         catch {
+            $keepAlive = $false
             try {
                 Write-TextResponse -Stream $client.GetStream() -StatusCode 500 -Reason 'Internal Server Error' -Message 'Server error.'
             }
             catch { }
         }
         finally {
-            $client.Close()
+            if ($keepAlive -eq $true) { [void]$waitingClients.Add(@{ Client = $client; IdleSince = [DateTime]::UtcNow; HeaderSince = $null; Seen = 0; Reused = $true }) }
+            else { $client.Close() }
         }
     } while (-not $Once)
 }

@@ -8,6 +8,7 @@ import {
   beginAlternativeRecord,
   beginRework,
   isReworkSource,
+  knownZero,
   openBox,
   changeStage,
   correctOccurredAt,
@@ -38,7 +39,7 @@ import {
   recordReworkPart,
   reworksOf,
   recordStop,
-  recount,
+  recount, correctMaterialUse,
   release,
   resolveIssue,
   resumeWork,
@@ -77,6 +78,7 @@ import {
   projectText,
   caseRef,
   itemNameText,
+  itemWithRef,
   itemRef,
   placeName,
   quantityText,
@@ -119,6 +121,7 @@ import { backupResultText, pendingView, requestReset, resetPanel, savePanel, sav
 import { caseDetailPanel } from './caseview.ts';
 import { lotEvidencePanel } from './lot-evidence.ts';
 import { needImportOps } from './need-import-ui.ts';
+import { itemImportOps } from './item-import-ui.ts';
 import { receiptTemplateOps } from './receipt-template-ui.ts';
 import { setsPanel, type SetSelection } from './setview.ts';
 import { templateNeedsOps } from './template-needs-ui.ts';
@@ -165,7 +168,15 @@ let masterQuery = '';
 let masterKind: Master['type'] = 'item';
 let selectedSet: SetSelection = { product: '', template: '' };
 
+// 書き出した時点の結果だけを取り下げる。復元や保存失敗の案内は残す。
+let exportNotice: string | null = null;
+function clearExportNotice(): void {
+  if (notice === exportNotice) notice = null;
+  exportNotice = null;
+}
+
 function useSnapshot(next: Snapshot): void {
+  clearExportNotice();
   snapshot = next;
   ledger = next.ledger;
   supply = next.supply;
@@ -174,6 +185,7 @@ let selectedLot: string | null = null;
 let currentOp = 'register';
 let currentTarget: OperationTarget | undefined;
 const filter = { item: '', project: '', location: '' };
+let showEmptyLots = false;
 
 
 function nowIso(): string {
@@ -572,7 +584,9 @@ const ops = {
     run: (l, m, v, inc) => {
       const counted = v.text('counted').trim();
       if (counted === '') throw new Error('開けた中身を数えた数を入力する');
-      return openBox(l, m, { lotId: v.text('lot'), childId: v.text('childId'), boxes: Number(v.text('boxes').trim() || '0'), counted: quantityValue(counted) }, inc);
+      const boxes = v.text('boxes').trim();
+      if (!/^[0-9]+$/.test(boxes)) throw new Error('開ける箱の数は正の整数');
+      return openBox(l, m, { lotId: v.text('lot'), childId: v.text('childId'), boxes: Number(boxes), counted: quantityValue(counted) }, inc);
     },
   },
   removeDefect: {
@@ -631,7 +645,15 @@ const ops = {
     run: (l, m, v, inc) => {
       const raw = v.text('value').trim();
       if (raw === '') throw new Error('数えた数を入力する');
-      return recount(l, m, v.text('lot'), quantityValue(raw, v.step?.('value')), cause(v), inc);
+      const remaining = quantityValue(raw, v.step?.('value'));
+      const useId = v.text('materialUse');
+      if (!useId) return recount(l, m, v.text('lot'), remaining, cause(v), inc);
+      const basis = v.text('materialBasis'), actual = v.text('materialValue').trim();
+      if (!actual) throw new Error('訂正後の使用数を入力する（使わなかった場合は0）');
+      if (basis !== 'counted' && basis !== 'approximate') throw new Error('訂正後の使用数の根拠を選ぶ');
+      return correctMaterialUse(l, m, v.text('lot'), remaining, {
+        useId, basis, value: quantityValue(actual, v.step?.('value')), text: v.text('materialReason'),
+      }, inc);
     },
   },
   hold: {
@@ -735,6 +757,7 @@ const allOps: Record<string, UiOp> = {
   ),
   ...supplyOps(ctx),
   ...needImportOps(ctx),
+  ...itemImportOps(ctx, async bytes => (await importWithRetry('xlsx')).firstSheetRowsOf(bytes)),
   ...receiptTemplateOps(ctx),
   ...templateNeedsOps(ctx, () => nextOpIdOf(snapshot), templateNeedsPreflight),
   ...recipeStartOps(ctx),
@@ -807,6 +830,7 @@ function setMode(next: Mode): boolean {
 function renderInput(): void {
   const root = section('input');
   liveInput = null;
+  if (stale && message?.kind === 'error') root.append(h('p', { class: 'error', role: 'status' }, message.text));
   if (conflict !== null && conflict.kind !== 'resolved') {
     if (stale) root.append(h('p', {}, saveView.kind === 'replaceUncertain' ? '復元の途中で保存先の状態を確かめられなくなった。再読込してください。' : '別の画面で記録が保存された。再読込してください。'));
     root.append(h('p', {}, conflict.kind === 'saveFailed' ? '入力を退避できていません。元の入力をこの画面に残しています。再読込せず、上の更新競合の欄の元入力を転記してください。' : '未解消の更新競合があります。上の照合を終えるまで、新しい入力は作りません。'));
@@ -856,7 +880,8 @@ function renderInput(): void {
   );
   try {
     if (currentTarget !== undefined) fixTarget(form, capture.op, currentTarget);
-    if (currentOp === 'split' || currentOp === 'splitMove' || currentOp === 'openBox' || currentOp === 'hold') suggestSplitId(form);
+    if (childIdOps.has(currentOp)) suggestSplitId(form);
+    if (newIdOps.has(currentOp)) suggestNewId(form);
     if (mode === 'simple' && currentOp === 'register' && currentTarget === undefined) simpleRegister(form);
   }
   catch (error) {
@@ -880,6 +905,13 @@ function renderInput(): void {
   form.addEventListener('change', clearFeedback);
   form.addEventListener('input', resetConfirm);
   form.addEventListener('change', resetConfirm);
+  form.addEventListener('change', event => {
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement)) return;
+    // 同じ入力の再送では担当者・日時を保持する。別ファイルの選択は新しい入力。
+    if (field.name === 'itemImportFile' && capture.units === null) capture.metadata = null;
+    resetInclusion(form, field.name);
+  });
   // 実際の日時が不明なら、台帳が判断に使う記録の時点（今）で絞る。
   const syncPlaces = () => restrictPlaces(form, ledger.masters, enteredTime(form), currentOp === 'move' || currentOp === 'splitMove' ? own(ledger.lots, formValue(form)('lot') ?? '')?.location : undefined);
   form.addEventListener('input', syncPlaces);
@@ -920,6 +952,18 @@ function exclusive(form: HTMLFormElement, boxName: string, inputName: string): v
   input.addEventListener('input', () => {
     if (input.value !== '') box.checked = false;
   });
+}
+
+// 包含の回答は対象と発生日時に対応する。材料の選び直しはその行だけを戻す。
+function resetInclusion(form: HTMLFormElement, name: string): void {
+  const all = name === 'occurredAt' || name === 'occurredUnknown';
+  const material = /^(m\d+|e\d+u\d+)lot$/.exec(name);
+  if (!all && !material && name !== 'lot' && name !== 'issue') return;
+  for (const answer of form.querySelectorAll<HTMLSelectElement>('select[name$="inclusion"]')) {
+    if (!all && answer.name !== (material?.[1] ?? '') + 'inclusion') continue;
+    answer.value = '';
+    answer.parentElement!.hidden = true;
+  }
 }
 
 type FormCapture = { opId: string; op: UiOp; alternative: AlternativeOperation | null; baseRevision: number; epoch: number; metadata: { actor: string; recordedAt: string } | null; units: UnitState[] | null; code: CodeInput | null };
@@ -1018,7 +1062,6 @@ function showSubmissionError(form: HTMLFormElement, err: unknown): void {
 async function submit(form: HTMLFormElement, answered: boolean, capture: FormCapture): Promise<void> {
   message = null;
   document.querySelector('#input > [role=status]')?.remove();
-  let openedBefore = 0;
   let notice: string | null = null;
   const control = (name: string) => form.elements.namedItem(name) as HTMLInputElement | null;
   const v: Values = { text: (name) => control(name)?.value ?? '', checked: (name) => control(name)?.checked ?? false, step: (name) => quantityStepFor(ledger.masters, quantityTargetOf(formValue(form), ledger, supply, name) ?? null) };
@@ -1061,7 +1104,6 @@ async function submit(form: HTMLFormElement, answered: boolean, capture: FormCap
       ...(scan === undefined ? {} : { scan }),
     };
     const answer = answered && v.text('inclusion') ? (v.text('inclusion') as Inclusion) : undefined;
-    openedBefore = openIssues(ledger).length;
     const source = capture.alternative === null ? null : alternativeSourceOf(v);
     const alternativeItems = capture.alternative === 'receive' ? [v.text('item')]
       : capture.alternative === 'start' ? [v.text('item'), ...materialRows.flatMap(i => {
@@ -1107,9 +1149,8 @@ async function submit(form: HTMLFormElement, answered: boolean, capture: FormCap
     showSubmissionError(form, err);
     return;
   }
-  // 負数や後入力で未反映になった操作があっても記録は成功と出るので、確認事項が開いたことをその場で知らせる（REC-05・UI-06）。
-  const opened = openIssues(ledger).length - openedBefore;
-  message = pending === null && !stale ? { kind: 'ok', text: `記録した（操作${eventId}）${opened > 0 ? `。確認事項が${opened}件開いた（未反映の操作がある）。確認が必要な記録で確認する` : ''}${notice ? `。${notice}` : ''}` } : null;
+  const review = savedReview(saveView);
+  message = pending === null && !stale ? { kind: 'ok', text: `記録した（操作${eventId}）${review ? `。${review}` : ''}${notice ? `。${notice}` : ''}` } : null;
   // 削除・利用停止・取消のように記録で対象が条件を外れたら、固定を解いて結果の文を出せる入力へ戻す。
   // 保管単位は使い切っても詳細から別の操作へ移れるよう、固定を残して理由を出す。
   if (message?.kind === 'ok' && currentTarget !== undefined && currentTarget.kind !== 'lot' && !targetFits(currentTarget)) currentTarget = undefined;
@@ -1117,6 +1158,15 @@ async function submit(form: HTMLFormElement, answered: boolean, capture: FormCap
 }
 
 const targetOrigin = { lot: '詳細', template: 'セット', master: '登録情報', request: '選んだ依頼', event: '選んだ記録', issue: '選んだ確認事項', case: '案件・用途の詳細', need: '案件・用途の詳細' } as const;
+
+// 工程を一つ進めるたびにIDを考えさせない。候補は書き換えてよい。
+const childIdOps: ReadonlySet<string> = new Set(['split', 'splitMove', 'openBox', 'hold', 'finish', 'inspect', 'toNext', 'stageFix', 'reworkBegin', 'transfer', 'surplusAllocate']);
+const newIdOps: ReadonlySet<string> = new Set(['register', 'start', 'recipeStart', 'receive']);
+
+function suggestNewId(form: HTMLFormElement): void {
+  const id = form.elements.namedItem('newId');
+  if (id instanceof HTMLInputElement && id.value === '') id.value = nextLotId(ledger.lots);
+}
 
 function suggestSplitId(form: HTMLFormElement): void {
   const child = form.elements.namedItem('childId');
@@ -1149,6 +1199,17 @@ function fixTarget(form: HTMLFormElement, op: UiOp, target: OperationTarget): vo
   if (subject?.kind !== target.kind) return;
   if ('prepare' in subject) subject.prepare?.(form, target.id);
   fixSubject(form, subject.field, target.id);
+  if (target.kind === 'lot') {
+    // 一覧で別の現物を見ても、確定するのは入力開始時に固定した現物。
+    const lot = own(ledger.lots, target.id)!;
+    const item = itemWithRef(ledger.masters, lot.item);
+    const place = placeName(ledger.masters, lot.location);
+    const submit = form.querySelector('button[type=submit]')!;
+    submit.setAttribute('aria-describedby', 'submit-target');
+    submit.before(
+      h('strong', { id: 'submit-target', 'data-submit-target': '' }, `${op.label}の対象：${item}／${place}／${lot.id}`),
+    );
+  }
 }
 
 function targetFits(target: OperationTarget): boolean {
@@ -1224,6 +1285,16 @@ function renderList(): void {
   );
   const lots = filteredLots();
   root.append(renderTotals(lots));
+  // 簡単操作モードでは、使い切って数が0と分かっている物を畳む。だいたい・中身未確認・数が不明・確認事項あり・選択中の物は畳まない。記録は変えない。
+  const empty = simple ? lots.filter((l) => l.id !== selectedLot && knownZero(l.quantity) && openIssuesOf(ledger, l.id).length === 0) : [];
+  if (empty.length > 0) {
+    const toggle = checkField('show-empty-lots', `数が0の保管単位も表示（${empty.length}件）`);
+    const box = toggle.querySelector('input')!;
+    box.checked = showEmptyLots;
+    box.addEventListener('change', () => { showEmptyLots = box.checked; renderList(); });
+    root.append(toggle);
+  }
+  const listed = showEmptyLots ? lots : lots.filter((l) => !empty.includes(l));
   // 簡単操作モードは所属と作業の状態を変えないので、その列を出さない。値は詳細に残る。
   const shown = (column: string) => !simple || (column !== '案件・用途' && column !== '作業の状態');
   const table = h(
@@ -1232,14 +1303,14 @@ function renderList(): void {
     h('thead', {}, h('tr', {}, ...['ID', '品目', '案件・用途', '場所', '記録上の数と根拠', '取り分けた理由', '作業の状態', '最後に数えた数', '最終記録更新', '確認が必要'].filter(shown).map((t) => h('th', {}, t)))),
   );
   const body = h('tbody');
-  for (const lot of lots) {
+  for (const lot of listed) {
     const issues = openIssuesOf(ledger, lot.id);
     body.append(
       h(
         'tr',
         { class: lot.id === selectedLot ? 'selected' : '', 'data-lot': lot.id },
         h('td', {}, lotButton(lot.id)),
-        h('td', {}, `${itemNameText(ledger.masters, lot.item)}（${itemRef(ledger.masters, lot.item)}）`),
+        h('td', {}, itemWithRef(ledger.masters, lot.item)),
         ...simple ? [] : [h('td', {}, projectText(ledger.masters, lot.project))],
         h('td', {}, placeName(ledger.masters, lot.location)),
         h('td', {}, quantityText(lot.quantity, lot.unit)),
@@ -1308,7 +1379,7 @@ function renderDetail(): void {
       'dl',
       { 'aria-label': `保管単位${lot.id}` },
       ...row('ID', lot.id),
-      ...row('品目・単位', `${itemNameText(ledger.masters, lot.item)}（${itemRef(ledger.masters, lot.item)}）・${lot.unit}`),
+      ...row('品目・単位', `${itemWithRef(ledger.masters, lot.item)}・${lot.unit}`),
       ...row('案件・用途', projectText(ledger.masters, lot.project)),
       ...row('場所', placeName(ledger.masters, lot.location)),
       ...row('現在の記録上の数', quantityText(lot.quantity, lot.unit)),
@@ -1539,6 +1610,14 @@ async function refreshShared(): Promise<void> {
     const key = identityKey(await openEntry(raw));
     if (!current()) return;
     sharedSelected = sharedRows.find(row => row.key === key) ?? null;
+    // 旧世代の原文は共有先から全文を読み戻せた場合だけ参照用の一覧に移す。
+    if (!stale && pending === null && sharedSelected?.kind === 'valid' && sharedSelected.entry.kind === 'open'
+      && sharedSelected.entry.generation !== generation && sharedSelected.entry.raw === raw) {
+      const done = clearDraft(draftSource, shown.draft.reviewId, raw);
+      if (done.kind !== 'cleared') sharedCaptureError = done.reason;
+      else { conflict = null; conflictRaw = null; sharedSelected = null; }
+      return;
+    }
     if (sharedSelected?.kind === 'valid' && sharedSelected.entry.kind === 'terminal') {
       const terminal = sharedSelected.entry;
       const review = before.conflictReviews.find(review => review.reviewId === terminal.reviewId);
@@ -1569,6 +1648,8 @@ async function archiveLocalDraft(raw: string): Promise<void> {
 function renderShared(): void {
   document.getElementById('shared-recovery')?.remove();
   const generation = generationOf(snapshot);
+  document.getElementById('shared-enable')!.hidden = generation !== null;
+  document.getElementById('shared-status')!.textContent = generation === null ? 'タブ終了後の入力回収：未有効' : 'タブ終了後の入力回収：有効';
   if (generation === null) return;
   const panel = sharedRecoveryPanel(sharedRows, generation, {
     export: row => download(`fuzzy-stock_競合原文_${Date.now()}.json`, row.kind === 'valid' && row.entry.kind === 'open' ? row.entry.raw : row.encoded, 'application/json'),
@@ -1583,6 +1664,7 @@ function renderShared(): void {
     },
     withdraw: (row, copied) => { void guarded(async () => {
       const shown = conflict;
+      if (!actorSelect.value) { sharedCaptureError = '取り下げる前に担当者を登録して選んでください'; renderShared(); return; }
       try { await withdrawShared(repository(), snapshot, row, copied, actorSelect.value, nowIso(), generation); await refreshShared(); if (conflict !== shown) renderAll(); else { renderShared(); renderConflict(); } }
       catch (error) { sharedCaptureError = `取り下げていません：${error instanceof Error ? error.message : String(error)}`; renderShared(); }
     }); },
@@ -1662,7 +1744,10 @@ function evidenceOf(live: LiveInput): ConflictEvidence[] {
 
 // 外部の更新を検出して記録を止める（stale）前に、変更のある入力を捕捉する。再描画がフォームを消す前に必ず通す。
 function markStale(reason: string): void {
+  clearExportNotice();
   captureLiveInput({ kind: 'unsent' }, reason);
+  // 更新前の入力結果を消す。以降の通知では、古い入力を拒否した結果を保持する。
+  if (!stale) message = null;
   stale = true;
 }
 
@@ -2045,6 +2130,23 @@ function renderHistory(): void {
   }));
 }
 
+// 日付をまたいでも入力中の操作を作り直さず、納期の表示だけを更新する。
+function refreshSupplyDate(): void {
+  const input = document.querySelector<HTMLInputElement>('#supply [name=asOf]');
+  if (input && input.defaultValue !== supplyAsOf()) {
+    renderRequests();
+    renderFollowup();
+  }
+}
+
+function scheduleSupplyDate(): void {
+  const tomorrow = Date.parse(`${tokyoText(new Date()).slice(0, 10)}T00:00:00+09:00`) + 86_400_000;
+  window.setTimeout(() => {
+    refreshSupplyDate();
+    scheduleSupplyDate();
+  }, tomorrow - Date.now());
+}
+
 function renderRequests(): void {
   renderSupply(ctx, {
     ops: allOps,
@@ -2111,13 +2213,29 @@ async function readback(): Promise<void> {
   else pending = loaded.pending ?? pending;
 }
 
+function savedReview(view: SaveView): string | undefined {
+  return view.kind === 'saved' ? view.review : undefined;
+}
+
+function savedView(previous: Ledger, next: Ledger, opId: string): SaveView {
+  // 差異のメモなど、確認事項が開いても数量の反映を保留したわけではない操作がある。
+  const opened = openIssues(next).filter(issue => !own(previous.issues, issue.id));
+  if (!opened.length) return { kind: 'saved', opId };
+  const reasons = new Set(opened.map(({ reason }) => {
+    const label = issueLabel[reason];
+    return reason === 'lateEntry' || reason === 'unassigned' ? `${label}のため未反映` : label;
+  }));
+  return { kind: 'saved', opId, review: `確認事項が${opened.length}件開いた。${[...reasons].join('、')}。「確認・履歴」で確認してください` };
+}
+
 async function applyCommit(result: CommitResult, opId: string): Promise<void> {
   saveError = null;
   switch (result.kind) {
     case 'unreadable':
       stopUnreadable(result.reason); break;
     case 'saved':
-      useSnapshot(result.snapshot); pending = null; saveView = { kind: 'saved', opId }; break;
+      saveView = savedView(ledger, result.snapshot.ledger, opId);
+      useSnapshot(result.snapshot); pending = null; break;
     case 'duplicate':
       useSnapshot(result.snapshot); pending = null; saveView = { kind: 'duplicate', opId, ...(result.remainder === undefined ? {} : { remainder: result.remainder }) }; break;
     case 'partial':
@@ -2196,7 +2314,9 @@ function renderSave(): void {
   root.classList.toggle('save-compact', saveView.kind === 'ready' && saveError === null && notice === null && resetRequest === null && (conflict === null || conflict.kind === 'resolved') && conflictMessage === null && withdrawnNotice === null);
   const management = section('management-feedback');
   const target = (origin: FeedbackOrigin) => origin === 'management' ? management : root;
-  root.append(savePanel(saveView, saveActions, saveError));
+  const status = saveView.kind === 'ready' && conflict !== null && conflict.kind !== 'resolved'
+    ? { kind: 'reviewConflict' as const } : saveView;
+  root.append(savePanel(status, saveActions, saveError));
   if (notice !== null) target(noticeOrigin).append(h('p', { 'aria-live': 'polite', class: 'notice' }, notice));
   if (resetRequest !== null) {
     const epoch = resetEpoch;
@@ -2244,8 +2364,14 @@ async function saveBackup(): Promise<void> {
   try {
     const at = nowIso();
     const name = backupFileName(at);
-    download(name, await sharedBackupText(repository(), loaded.snapshot, at), 'application/json');
-    notice = backupResultText(name, recordCountsOf(loaded.snapshot));
+    const text = await sharedBackupText(repository(), loaded.snapshot, at);
+    if (stale || pending !== null || !sameSnapshot(loaded.snapshot, snapshot)) {
+      notice = '作成中に台帳の状態が変わったため、バックアップを作らなかった。現在の記録を確認してからやり直してください';
+    } else {
+      download(name, text, 'application/json');
+      exportNotice = backupResultText(name, recordCountsOf(loaded.snapshot));
+      notice = exportNotice;
+    }
   } catch (error) {
     notice = `バックアップを作れなかった：${error instanceof Error ? error.message : String(error)}`;
   }
@@ -2278,7 +2404,8 @@ async function exportView(): Promise<void> {
     const at = nowIso();
     const name = viewFileName(at);
     download(name, xlsxOf(viewSheetsOf({ ledger, supply }, at)), xlsxType);
-    notice = `閲覧用の出力を書き出した（${name}）。復元には使えない`;
+    exportNotice = `閲覧用の出力を書き出した（${name}）。復元には使えない`;
+    notice = exportNotice;
   } catch (error) {
     notice = `閲覧用の出力を作れなかった：${error instanceof Error ? error.message : String(error)}`;
   }
@@ -2321,7 +2448,13 @@ const { askReplace, chooseRestoreFile, cancelRestoreFile, restoreFileChosen } = 
   },
 }, restoreInput, browserStore, { renderSave, renderAll, useSnapshot, stopUnreadable, blockedFor,
   clearCodeHolds: () => { codeHolds.project = null; codeHolds.location = null; },
-}, { load, replace, confirmedUnreadableReset, inquireReplacement, guard: guarded });
+}, { load, replace, confirmedUnreadableReset, inquireReplacement, guard: action => guarded(async () => {
+  const previous = snapshot;
+  await action();
+  if (previous === snapshot || saveView.kind !== 'ready') return;
+  sharedRows = []; sharedSelected = null; sharedCaptureError = null;
+  try { await refreshShared(); } catch (error) { sharedCaptureError = String(error); }
+}) });
 
 // サンプルデータは開発と試験のためのもので、配布物の画面には出さない。値は scripts/bundle.mjs が埋め込む。
 declare const RELEASE_BUILD: boolean;
@@ -2376,6 +2509,9 @@ if (typeof BroadcastChannel !== 'undefined') {
   } catch { /* 通知を使えなくても保存と起動を止めない。操作前・再表示時に照会する。 */ }
 }
 window.addEventListener('focus', () => { void checkSharedChanges(); });
+window.addEventListener('focus', refreshSupplyDate);
+document.addEventListener('visibilitychange', refreshSupplyDate);
+scheduleSupplyDate();
 setupTestHooks(window);
 // 退避できていない入力があるあいだは、ブラウザーの再読込・閉じる操作の前に確認を求める。
 window.addEventListener('beforeunload', event => { if (conflict?.kind === 'saveFailed' || sharedCaptureBusy || sharedCaptureError !== null) event.preventDefault(); });
@@ -2403,6 +2539,4 @@ if (generationOf(snapshot) !== null) {
   if (conflictRaw !== null) await archiveLocalDraft(conflictRaw);
   else { try { await refreshShared(); } catch (error) { sharedCaptureError = String(error); } }
 }
-document.getElementById('shared-enable')!.hidden = generationOf(snapshot) !== null;
-document.getElementById('shared-status')!.textContent = generationOf(snapshot) === null ? 'タブ終了後の入力回収：未有効' : 'タブ終了後の入力回収：有効';
 renderAll();

@@ -5,7 +5,7 @@ import type { Arrival, Declaration, Need, NeedBasis, NeedQuantity, Reply, Reques
 import type { OpEntry, Pending, SaveCheck, Snapshot, UnitState } from './storage.ts';
 import { isReviewFingerprint, isReviewOperation, parseConflictReviews, reviewOpLabel, reviewPendingValues, type ConflictReview } from './conflictrecord.ts';
 import { readCode, type CodeReference, type Scan } from '../domain/code.ts';
-import { legacyProcesses, requireConsistentProcesses, validateOpenLinks, validateRemovals, validateReworkLinks } from '../domain/ledger.ts';
+import { legacyProcesses, requireConsistentProcesses, validateOpenLinks, validateMaterialCorrections, validateRemovals, validateReworkLinks } from '../domain/ledger.ts';
 import { readNeedRow, validateNeedImports, type NeedImportDetail, type NeedImportInput } from '../domain/need-import.ts';
 import { checkAlternativeSource, validateAlternativeRecords, type AlternativeRecord } from '../domain/alternative-record.ts';
 import { validateScalar, validateSignedScalar, type Step } from '../domain/scalar.ts';
@@ -359,7 +359,12 @@ function meta(o: Record<string, unknown>, path: string, version: number): Meta &
 
 function cause(value: unknown, path: string): Cause {
   const o = record(value, path);
-  const kind = oneOf(o.kind, `${path}.kind`, ['unknown', 'stated']);
+  const kind = oneOf(o.kind, `${path}.kind`, ['unknown', 'stated', 'materialCorrection']);
+  if (kind === 'materialCorrection') return {
+    kind, useId: field(o, 'useId', path, string), basis: oneOf(o.basis, path, ['counted', 'approximate'] as const),
+    value: field(o, 'value', path, amount), text: field(o, 'text', path, string),
+    previous: basisValue(record(o.previous, path), path + '.previous'),
+  };
   return kind === 'unknown' ? { kind } : { kind, text: field(o, 'text', path, string) };
 }
 
@@ -712,6 +717,7 @@ function ledger(value: unknown, path: string, table: QuantityTable | null, versi
   validateSplitLineage(decoded, path);
   validateReworkLinks(decoded);
   validateOpenLinks(decoded);
+  validateMaterialCorrections(decoded);
   validateRemovals(decoded);
   // 手直しの由来の照合が先に具体的な理由を示すよう、工程の整合は後で確かめる。
   requireConsistentProcesses(decoded);

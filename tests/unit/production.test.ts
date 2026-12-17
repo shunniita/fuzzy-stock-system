@@ -761,7 +761,8 @@ describe('AT-48 SCN-01を通し、Pの追加使用10個の誤登録を記録誤�
     const unknownUse = use(l, meta('uu', '17:50'), 'PA', 'unknown', null, '誤り');
     expect(() => voidRecord(unknownUse, meta('v5', '18:00'), 'uu', '誤り')).toThrow('数が不明');
     const negative = use(l, meta('un', '17:50'), 'PA', 'counted', 500, '誤り');
-    expect(() => voidRecord(negative, meta('v6', '18:00'), 'un', '誤り')).toThrow('確認事項');
+    // 負数で保留し台帳に反映していない使用は、取り消すと確認事項も同じ記録で閉じる（ADR-081）。
+    expect(voidRecord(negative, meta('v6', '18:00'), 'un', '誤り').issues['un']?.resolution).toMatchObject({ eventId: 'v6', outcome: 'close' });
     expect(() => start(l, meta('x', '18:00'), product('R9'), assembly, 'counted', 1, ['ux'])).toThrow('取消済み');
   });
 

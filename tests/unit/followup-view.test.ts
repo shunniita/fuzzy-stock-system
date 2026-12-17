@@ -7,7 +7,7 @@ import {
 import type { Basis } from '../../src/domain/quantity.ts';
 import {
   allocateArrival, cancelRequest, declareShortage, emptySupply, receiveLot, recordReply,
-  recordRequest, registerNeed, reviseReceipt, type Reply, type Supply,
+  recordRequest, registerNeed, reviseArrival, reviseReceipt, type Reply, type Supply,
 } from '../../src/domain/supply.ts';
 import { followupRowsOf, followupText, type FollowupRow } from '../../src/ui/followupview.ts';
 
@@ -59,6 +59,38 @@ function conflicted(kind: 'overAllocated' | 'predatedArrivals' | 'predatedRevisi
 }
 
 describe('B3 7.1〜7.6・9.1・9.2 未着・不足・対応一覧（FH-B03の文言部分）', () => {
+  test('割り当てを0に戻した依頼は、同じ現物の別の依頼が過剰でも入荷遅れを示す', () => {
+    const initial = request(request(need(), 'late', { kind: 'answered', date: '2026-10-01' }), 'other');
+    const { ledger, supply } = receiveLot(practiceLedger, initial, meta('receive'), lotOf('R'), 'counted', 4);
+    let s = allocateArrival(ledger, supply, meta('a'), 'late', { receiptLotId: 'R', arrived: 1, good: 1 });
+    s = allocateArrival(ledger, s, meta('b'), 'other', { receiptLotId: 'R', arrived: 3, good: 0 });
+    s = reviseArrival(ledger, s, meta('zero'), 'late', 'a', { arrived: 0, good: 0 });
+    s = reviseReceipt(ledger, s, meta('fix'), 'R', 2, '受入数の確認');
+    const row = rowOf(ledger, s);
+    expect(row.flags).toContain('入荷遅れ');
+    expect(row.undecided.join(' ')).toContain('依頼 otherの納期は確認待ち');
+    expect(row.undecided.join(' ')).not.toContain('依頼 lateの納期は確認待ち');
+  });
+
+  test('割り当てが残らない受入数の日時矛盾で新規手配を止めない', () => {
+    const { ledger, supply } = conflicted('predatedRevisions', { kind: 'none' });
+    const s = reviseArrival(ledger, supply, meta('zero'), 'bad', 'arrival', { arrived: 0, good: 0 });
+    const row = rowOf(ledger, s);
+    expect(row.flags).toContain('未手配');
+    expect(row.undecided.join(' ')).not.toContain('訂正の日時が受け取りより前');
+  });
+
+  test('同じ仮受入でも0に戻した依頼の納期には仮の割当と表示しない', () => {
+    const initial = request(request(need(), 'first'), 'second');
+    const { ledger, supply } = receiveLot(practiceLedger, initial, meta('receive'), lotOf('R'), 'label', 4);
+    let s = allocateArrival(ledger, supply, meta('a'), 'first', { receiptLotId: 'R', arrived: 1, good: 1 });
+    s = allocateArrival(ledger, s, meta('b'), 'second', { receiptLotId: 'R', arrived: 3, good: 0 });
+    s = reviseArrival(ledger, s, meta('zero'), 'first', 'a', { arrived: 0, good: 0 });
+    const lines = followupText(ledger, s, asOf).split('\n');
+    expect(lines.find(line => line.includes('依頼 second：'))).toContain('仮の割当を含む');
+    expect(lines.find(line => line.includes('依頼 first：'))).not.toContain('仮の割当を含む');
+  });
+
   test('記録がなければ空の一覧を表示する', () => {
     expect(followupRowsOf(practiceLedger, emptySupply, asOf)).toEqual([]);
     expect(followupText(practiceLedger, emptySupply, asOf)).toContain('記録はまだない');

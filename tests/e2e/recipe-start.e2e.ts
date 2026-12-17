@@ -44,6 +44,22 @@ async function startForm(page: Page, id: string): Promise<Locator> {
   return form;
 }
 
+test('使用候補の現物を選び直すとその内訳の包含回答を消す', async ({ page }) => {
+  await prepare(page);
+  await recorded(page, 'register', lot('S-2', 'S', 'S1', 'counted', '100', { unit: '本' }), '09:00');
+  const form = await startForm(page, 'W3');
+  await form.locator('[name=occurredAt]').fill('2026-09-29T08:00');
+  await form.locator('[name=e0u0lot]').selectOption('S-1');
+  await form.locator('[name=e1decision]').selectOption('exclude');
+  await form.locator('[name=estimateConfirmed]').check();
+  await form.getByRole('button', { name: '記録する', exact: true }).click();
+  const answer = form.locator('[name=e0u0inclusion]');
+  await answer.selectOption('included');
+  await form.locator('[name=e0u0lot]').selectOption('S-2');
+  await expect(answer).toHaveValue('');
+  await expect(answer).toBeHidden();
+});
+
 test('AT-43: 20台分の候補から追加使用2本を反映し、確定した使用だけを減らす', async ({ page }) => {
   await prepare(page);
   const before = await storageBytes(page), form = await startForm(page, 'W1');

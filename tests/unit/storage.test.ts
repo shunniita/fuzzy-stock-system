@@ -1,4 +1,5 @@
 import { legacyEventLabels } from '../fixtures/history-labels.ts';
+import { register } from '../../src/domain/ledger.ts';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { add, observe, quantityOf, subtract } from '../../src/domain/quantity.ts';
 import { correctOccurredAt, declareDiscrepancy, deepFreeze, practiceLedger as practiceBase, move, recount, recordProvisional, recordStop, resolveIssue, resumeWork, start, updateStop, use, voidRecord, type EventDetail, type Ledger, type Lot, type Meta, type Stop } from '../../src/domain/ledger.ts';
@@ -9,7 +10,7 @@ import { allocateArrival, cancelRequest, confirmOrder, emptySupply, receiveLot, 
 import { differenceText, eventText, quantityText } from '../../src/ui/format.ts';
 import { supplyEventText } from '../../src/ui/supply-format.ts';
 import { seedLedger, seedScn02 } from '../../src/ui/seed.ts';
-import { abandon, attemptOf, commit, confirmedUnreadableReset, confirmSaved, faults, fingerprintOf, initial, inquire, load, nextOpIdOf, parse, replace, retry, sameSnapshot, serialize, targetsOf, unknownSinceOf, type Pending, type Snapshot, type StoreLike, type UnitState } from '../../src/ui/storage.ts';
+import { abandon, attemptOf, commit, confirmedUnreadableReset, confirmSaved, faults, fingerprintOf, initial, inquire, load, loadForStartup, nextOpIdOf, parse, replace, retry, sameSnapshot, serialize, targetsOf, unknownSinceOf, type Pending, type Snapshot, type StoreLike, type UnitState } from '../../src/ui/storage.ts';
 
 const at = '2026-10-05T10:00:00+09:00';
 const later = '2026-10-05T11:00:00+09:00';
@@ -467,6 +468,14 @@ describe('Task 2.1 保存形式とローカル読み込み (AT-38/FH-B05の保�
     expect(store.getItem('fuzzy-stock/head')).toBe('A'); expect(load(store)).toEqual(before);
   });
 
+  test('置換の確認後に版番号が同じ別の台帳に変わった場合も書き込まない', () => {
+    const before = initial(practiceLedger, emptySupply);
+    const other = seedScn02();
+    const store = storeOf(initial(other.ledger, other.supply));
+    expect(() => replace(store, before, before)).toThrow('保存先の状態が変わっている');
+    expect(store.writes).toEqual([]);
+  });
+
   test('古い写し・未読の既存データ・壊れたデータを置換で上書きしない', () => {
     const store = storeOf();
     expect(() => replace(store, { ...snapshot(), revision: 3 }, seedScn02())).toThrow();
@@ -893,6 +902,18 @@ describe('B3 task2.4 照会・再試行・解消と復旧（AT-24・AT-38の保�
     expect(store.data).toEqual(before); expect(store.writes).toEqual([]);
   });
 
+  test.each(['不一致', '欠落'])('途中保存の索引が%sのときは原本を保ち、明示した復旧を受け付ける', issue => {
+    const { store, current } = interrupted(1, true);
+    const changed = { ...current, ops: issue === '欠落' ? {} : { op20: { ...current.ops['op20']!, fingerprint: '別の入力' } } };
+    store.data.set('fuzzy-stock/slot-B', serialize(changed));
+    const before = new Map(store.data);
+    expect(load(store).kind).toBe('ok');
+    expect(loadForStartup(store).kind).toBe('unreadable');
+    expect(store.data).toEqual(before);
+    const next = confirmedUnreadableReset(store, { ledger: practiceLedger, supply: emptySupply });
+    expect(load(store)).toMatchObject({ kind: 'ok', snapshot: next, pending: null });
+  });
+
   test.each(['fingerprint', 'ids'])('保存済み索引の%sがpendingと違えば再試行は競合で何も書かない', change => {
     const { store, current, pending } = interrupted(1);
     const changed = { ...current, ops: { op20: { fingerprint: change === 'fingerprint' ? '別の入力' : pending.fingerprint, units: [[change === 'ids' ? 'request1' : 'op20-r', 'op20-r-c']] } } };
@@ -1316,11 +1337,19 @@ describe('B3 task2.2 保存の確定境界（AT-23・AT-24・AT-38・AT-39の単
     expect(commit(store, current, op, [...units, unit])).toMatchObject({ kind: 'failed' }); expect(store.writes).toEqual([]);
   });
 
+  test.each(['constructor', '__proto__'])('継承と同名の保管単位 %s も保存・再読込できる', id => {
+    const current = initial(practiceLedger, emptySupply), store = storeOf(current);
+    const ledger = register(current.ledger, meta('op20'), { id, item: 'P', unit: '個', project: { kind: 'common' }, location: 'S1' }, 'counted', 1);
+    const result = commit(store, current, operation(), [{ conflictReviews: [], ledger, supply: emptySupply, targets: [`まとまり${id}`] }]);
+    expect(result).toMatchObject({ kind: 'saved' });
+    expect(loadedCommit(store).snapshot.ledger.lots[id]?.id).toBe(id);
+  });
+
   test.each([null, 1])('同じ材料を二度使う作業の開始を一単位にし、途中失敗 %s でも材料と仕掛品を分けない（AT-39単体）', fail => {
     const current = initial(seedLedger(), emptySupply); const store = storeOf(current); const op = operation();
     let ledger = use(current.ledger, meta('op20-use1'), 'P-001', 'counted', 2, '架空作業の開始');
     ledger = use(ledger, meta('op20-use2'), 'P-001', 'counted', 3, '架空作業の開始');
-    ledger = start(ledger, meta('op20-start'), { id: '仕掛品', item: 'R', unit: '台', project: { kind: 'case', id: 'B-001' }, location: 'T' }, { id: 'R組立', criterion: 'inspection' }, 'counted', 1, ['op20-use1', 'op20-use2']);
+    ledger = start(ledger, meta('op20-start'), { id: '仕掛品', item: 'R', unit: '台', project: { kind: 'case', id: 'A-001' }, location: 'T' }, { id: 'R組立', criterion: 'inspection' }, 'counted', 1, ['op20-use1', 'op20-use2']);
     faults.failMidwayAt = fail;
     const result = commit(store, current, op, [{ conflictReviews: [], ledger, supply: emptySupply, targets: ['まとまりP-001', 'まとまり仕掛品'] }]);
     expect(result.kind).toBe(fail === null ? 'saved' : 'failed');

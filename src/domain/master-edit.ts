@@ -8,8 +8,11 @@ function required(text: string, label: string): void {
   if (text.trim() === '') throw new Error(`${label}を入力する`);
 }
 
-export function checkCaseCode(code: string): void {
-  if (code !== code.trim()) throw new Error('案件コードの前後の空白を取り除いて確認する');
+export function checkMasterCode(type: 'item' | 'location' | 'case', code: string): void {
+  const label = type === 'case' ? '案件コード' : '品番・コード';
+  // 一行の入力欄に貼り付けると改行が消え、別の登録に一致し得る。
+  if (/[\r\n]/.test(code)) throw new Error(`${label}に改行があるため、元のコードを確認して1行で入力する`);
+  if (code !== code.trim()) throw new Error(`${label}の前後の空白を取り除いて確認する`);
 }
 
 export type NewMaster =
@@ -18,6 +21,8 @@ export type NewMaster =
   | { type: 'case'; code: string | null; name: string | null; source: Source | null }
   | { type: 'actor'; name: string }
   | { type: 'process'; name: string; criterion: Process['criterion'] };
+
+export const unitsOf = (text: string): string[] => text.split(/[、,]/).map((u) => u.trim());
 
 export type TrialReview = { quantities: string; requests: string; corrections: string; restore: string; initial: string };
 
@@ -56,6 +61,7 @@ function newMasterId(group: Readonly<Record<string, Master>>, code: string | nul
 
 // 同じ種類で同じ既存IDの登録情報を二つ作らない（要件1.5・1.6）。
 function codeFree(masters: Masters, type: 'item' | 'location' | 'case', code: string): void {
+  checkMasterCode(type, code);
   const owner = codeOwner(masters, type, code);
   if (owner) throw new Error(`品番・コード ${code} は${masterRef(owner)}が使っている。同じ物ならその登録情報を使い、違う物なら別の品番・コードで登録する`);
 }
@@ -82,7 +88,7 @@ export function registered(masters: Masters, eventId: string, m: NewMaster): Mas
       codeFree(masters, 'location', m.code);
       return { type: 'location', id: newMasterId(masters.locations, m.code, 'location', eventId), code: m.code, name: m.name, trial: m.trial, active: true, scope: [{ from: null, inScope: m.inScope }], nextProcess: false };
     case 'case':
-      if (m.code !== null) { required(m.code, '品番・コード'); checkCaseCode(m.code); codeFree(masters, 'case', m.code); }
+      if (m.code !== null) { required(m.code, '品番・コード'); codeFree(masters, 'case', m.code); }
       if (m.name !== null) required(m.name, '呼び名');
       if (m.code === null && m.name === null) throw new Error('品番・コードのない仮の案件・用途には、呼び名を入力する');
       return { type: 'case', id: newMasterId(masters.cases, m.code, 'case', eventId, reservedCaseIds), code: m.code, name: m.name, source: sourceOf(m.source), active: true };

@@ -212,7 +212,7 @@ export function registerNeed(supply: Supply, masters: Masters, meta: Meta, need:
 }
 
 export function reviseNeed(supply: Supply, masters: Masters, meta: Meta, needId: string, change: Pick<Need, 'required' | 'dueDate' | 'source' | 'revision'>): Supply {
-  const before = supply.needs[needId];
+  const before = own(supply.needs, needId);
   if (!before) throw new Error(`必要明細 ${needId} がない`);
   checkLegacyNeedEdit(supply, before.project.id);
   checkNeedFields({ item: before.item, unit: before.unit, ...change });
@@ -246,7 +246,7 @@ export function needOfGroup(supply: Supply, project: Project, item: string, unit
 
 // 対応付けた申告は群に一件まで。同じ不足を二度数えないため（NEED-03b）。別の足りない分の記録は対応付けずに残す。
 export function linkDeclaration(supply: Supply, masters: Masters, meta: Meta, declarationId: string, linked: boolean): Supply {
-  const declaration = supply.declarations[declarationId];
+  const declaration = own(supply.declarations, declarationId);
   if (!declaration) throw new Error(`申告 ${declarationId} がない`);
   if (declaration.linked === linked) throw new Error('対応付けの状態が変わっていない');
   if (linked) {
@@ -270,7 +270,7 @@ function checkReply(reply: Reply): Reply {
 }
 
 function requestOf(supply: Supply, requestId: string): Request {
-  const request = supply.requests[requestId];
+  const request = own(supply.requests, requestId);
   if (!request) throw new Error(`依頼 ${requestId} がない`);
   return request;
 }
@@ -390,7 +390,8 @@ export function validateReceipts(supply: Supply): void {
 
 // いま有効な実際に受け取った数の訂正が、受け取りの日時の訂正で受け取りより前になっているか。そのときは、同じ値でも受け取りのあとの確認として記録し直せる。
 export function isStaleRevision(ledger: Ledger, supply: Supply, lotId: string): boolean {
-  const effective = supply.log.find((e) => e.eventId === supply.receipts[lotId]?.eventId);
+  const eventId = own(supply.receipts, lotId)?.eventId;
+  const effective = supply.log.find((e) => e.eventId === eventId);
   const receivedAt = createdAtOf(ledger, lotId);
   return effective?.kind === 'receiptRevise' && effective.occurredAt !== null && receivedAt !== null && Date.parse(effective.occurredAt) < Date.parse(receivedAt);
 }
@@ -401,18 +402,22 @@ export type ReceiptStatus = 'confirmed' | 'provisional' | 'unconfirmed';
 // 確認事項がなければ確定として扱う。表示の数（ラベル・パッケージ）より少なければ、使い切る前に使用が負になって確認事項が開くので、確定しない。
 // 記録せず導出するので、使用を取り消せば仮に戻る。
 export function receiptStatusOf(ledger: Ledger, supply: Supply, lotId: string): ReceiptStatus {
-  const receipt = supply.receipts[lotId];
+  const receipt = own(supply.receipts, lotId);
   if (!receipt || receipt.received === null) return 'unconfirmed';
   if (!receipt.provisional) return 'confirmed';
+  if (receipt.received === 0) return 'provisional';
   const family = new Set([lotId]);
   for (let grew = true; grew; ) {
     grew = false;
     for (const l of Object.values(ledger.lots)) if (l.splitFrom !== null && family.has(l.splitFrom) && !family.has(l.id)) (family.add(l.id), (grew = true));
   }
   // 使わずに残りを0と数え直しただけでは、仮の数の物があった証拠にならない。数え直しのない、減らした記録だけで0になったときに限る。
-  if (ledger.history.some((e) => e.kind === 'recount' && family.has(e.lotId) && !voidOf(ledger, e.eventId))) return 'provisional';
+  // 統合先には mergedInto が残らない。別の現物が混ざった後の残数からも、元の受入数は確定できない。
+  if (ledger.history.some((e) => e.kind === 'merge'
+    ? e.changes.some(c => family.has(c.after.id))
+    : e.kind === 'recount' && family.has(e.lotId) && !voidOf(ledger, e.eventId))) return 'provisional';
   const usedUp = [...family].every((id) => {
-    const l = ledger.lots[id];
+    const l = own(ledger.lots, id);
     return l !== undefined && l.mergedInto === null && l.quantity.kind === 'known' && l.quantity.numeric.value === 0;
   });
   const clean = !Object.values(ledger.issues).some((i) => i.resolution === null && i.lotId !== null && family.has(i.lotId));
@@ -425,7 +430,7 @@ export function receiptStatusOf(ledger: Ledger, supply: Supply, lotId: string): 
 // 数えた受け取りは届いた数を数えてあるので逆算しない。直すなら数えて訂正する。
 // 後入力で減らした記録が増えうるので、逆算した数は仮の数として記録する。
 export function receivedFromRemaining(ledger: Ledger, lotId: string, remaining: number): number | null {
-  const lot = ledger.lots[lotId];
+  const lot = own(ledger.lots, lotId);
   const creation = ledger.history.find((e) => e.changes.some((c) => c.after.id === lotId && c.before === null));
   if (!lot || !creation) return null;
   const [first, ...rest] = lot.quantity.terms;
@@ -440,7 +445,7 @@ export function receivedFromRemaining(ledger: Ledger, lotId: string, remaining: 
 }
 
 export function receivedOf(supply: Supply, lotId: string): number | null {
-  return supply.receipts[lotId]?.received ?? null;
+  return own(supply.receipts, lotId)?.received ?? null;
 }
 
 // 受け取りの現物に割り当てした届いた数の合計。取消済みの依頼のものも含む（現物は一度しか届かない）。
@@ -458,7 +463,7 @@ export function allocatedToReceipt(supply: Supply, masters: Masters, lotId: stri
 // 割り当て済みの届いた数の合計を下回る値も受け付ける（その状態は過剰割り当てとして示し、割り当ての訂正で直す）。
 export function reviseReceipt(ledger: Ledger, supply: Supply, meta: Meta, lotId: string, received: number, reason: string, provisional = false): Supply {
   const masters = ledger.masters;
-  const current = supply.receipts[lotId];
+  const current = own(supply.receipts, lotId);
   if (!current) throw new Error(`保管単位 ${lotId} の実際に受け取った数の記録がない（受け取りとして登録した現物だけ）`);
   required(reason, '実際に受け取った数を訂正する理由');
   // 受け取りの日時は、台帳の登録の実際の日時（訂正後）。実際に受け取った数の記録に写した元の日時は、台帳の日時訂正で古くなる。
@@ -466,7 +471,7 @@ export function reviseReceipt(ledger: Ledger, supply: Supply, meta: Meta, lotId:
   if (receivedAt !== null && meta.occurredAt !== null && Date.parse(meta.occurredAt) < Date.parse(receivedAt)) {
     throw new Error(`保管単位 ${lotId} の受け取りより前の日時の実際に受け取った数の訂正は記録できない`);
   }
-  const lot = ledger.lots[lotId];
+  const lot = own(ledger.lots, lotId);
   if (!lot) throw new Error(`保管単位 ${lotId} がない`);
   observe(meta.eventId, 'counted', received, inputStepOf(ledger.masters, lot.item, lot.unit, received));
   // 同じ数でも、仮から確定へ変わる（数えて確かめた）ときは記録する。
@@ -502,9 +507,9 @@ export function allocateArrival(ledger: Ledger, supply: Supply, meta: Meta, requ
   const request = openRequest(supply, requestId);
   notBeforeRequest(supply, requestId, meta.occurredAt);
   // 閉じた（まとめ直し済みの）元のまとまりでも、品目・単位・案件・用途を検査できるようopen()は使わずに引く。
-  const lot = ledger.lots[a.receiptLotId];
+  const lot = own(ledger.lots, a.receiptLotId);
   if (!lot) throw new Error(`保管単位 ${a.receiptLotId} がない`);
-  const receipt = supply.receipts[a.receiptLotId];
+  const receipt = own(supply.receipts, a.receiptLotId);
   if (!receipt) {
     throw new Error(`保管単位 ${a.receiptLotId} は実際に受け取った数の記録がなく、依頼に届いた物としては扱えない（受け取りとして登録した現物だけを割り当てする）`);
   }
@@ -539,6 +544,10 @@ export function reviseArrival(ledger: Ledger, supply: Supply, meta: Meta, reques
   const step = arrivalStepOf(masters, request.item, request.unit, change);
   checkArrivalCounts(change.arrived, change.good, false, step);
   if (change.arrived === before.arrived && change.good === before.good) throw new Error('割り当ての内容が変わっていない');
+  if (change.arrived > before.arrived || change.good > before.good) {
+    const lot = own(ledger.lots, before.receiptLotId);
+    if (!lot || !sameProject(lot.project, request.project)) throw new Error('別の案件・用途の現物は割り当てを増やせない');
+  }
   const received = receivedOf(supply, before.receiptLotId);
   const total = addScalar(subtractScalar(allocatedToReceipt(supply, masters, before.receiptLotId), before.arrived, step), change.arrived, step);
   if (change.arrived > before.arrived && (received === null || total > received)) {
@@ -570,7 +579,7 @@ function quantityChangedAt(ledger: Ledger, q: Quantity): number | null {
 // 使用のあとで、それより前に観察した区分を後入力したとき、または使用の日時をあとで観察より後へ訂正したとき、使用前の残量を
 // いまの残量として示さない。どちらかの日時が分からないときは比べない。
 export function currentLevelOf(ledger: Ledger, supply: Supply, lot: Lot): RemainderLevel | undefined {
-  const entry = lot.quantity.kind === 'unknown' ? supply.levels[lot.id] : undefined;
+  const entry = lot.quantity.kind === 'unknown' ? own(supply.levels, lot.id) : undefined;
   if (!entry || entry.quantityKey !== quantityKeyOf(lot.quantity)) return undefined;
   const observed = supply.log.find((e) => e.eventId === entry.eventId)?.occurredAt ?? null;
   const changed = quantityChangedAt(ledger, lot.quantity);
@@ -582,7 +591,7 @@ export function currentLevelOf(ledger: Ledger, supply: Supply, lot: Lot): Remain
 export function recordRemainder(ledger: Ledger, supply: Supply, meta: Meta, lotId: string, level: RemainderLevel): Supply {
   const masters = ledger.masters;
   if (!remainderLevels.includes(level)) throw new Error(`残量区分「${String(level)}」は定義にない区分`);
-  const lot = ledger.lots[lotId];
+  const lot = own(ledger.lots, lotId);
   if (!lot) throw new Error(`保管単位 ${lotId} がない`);
   if (lot.quantity.kind !== 'unknown') throw new Error(`保管単位 ${lotId} には数量があるので、残量区分は記録しない（数が不明の保管単位だけ）`);
   const changed = quantityChangedAt(ledger, lot.quantity);
@@ -624,7 +633,7 @@ export function chronological<T extends { index: number; at: number | null }>(it
 // 前後を決められないときは null（日時不明の記録をはさんで、日時の分かる記録の前後が記録した順と食い違う）。
 function holdsAt(ledger: Ledger, lotId: string, when: string | null, atIndex: number): readonly HoldReason[] | null {
   const creationIndex = ledger.history.findIndex((e) => e.changes.some((c) => c.after.id === lotId && c.before === null));
-  const parentId = ledger.lots[lotId]?.splitFrom ?? null;
+  const parentId = own(ledger.lots, lotId)?.splitFrom ?? null;
   const creation = creationIndex < 0 ? undefined : ledger.history[creationIndex];
   const inherited = parentId !== null && creation ? holdsAt(ledger, parentId, occurredAtOf(ledger, creation.eventId), creationIndex) : (creation?.changes.find((c) => c.after.id === lotId)?.after.holds ?? []);
   if (inherited === null) return null;
@@ -653,7 +662,7 @@ function holdsAt(ledger: Ledger, lotId: string, when: string | null, atIndex: nu
 
 export type ReturnStatus = { ok: true } | { ok: false; reason: string };
 
-// 受領確認を記録できる実返却か。実際に引き渡した物（親の数量に反映した、数え直しに含まれていた、保留を適用・閉じて解消した）で、
+// 受領確認を記録できる実返却か。実際に引き渡した物（親の数量に反映した、数え直しに含まれていた、保留を適用した）で、
 // 返却待ちまたは不良の物だけ。保留のまま未解決の引渡しは、実返却かどうか確かめられないので対象にしない。
 export function returnStatusOf(ledger: Ledger, handoverEventId: string): ReturnStatus {
   const target = ledger.history.find((e) => e.eventId === handoverEventId);
@@ -706,7 +715,8 @@ export function acknowledgeReturn(ledger: Ledger, supply: Supply, meta: Meta, ha
   const masters = ledger.masters;
   const status = returnStatusOf(ledger, handoverEventId);
   if (!status.ok) throw new Error(status.reason);
-  if (supply.acks[handoverEventId] !== undefined) throw new Error(`引渡し ${handoverEventId} は受領確認済み（${supply.acks[handoverEventId]}）`);
+  const acknowledged = own(supply.acks, handoverEventId);
+  if (acknowledged !== undefined) throw new Error(`引渡し ${handoverEventId} は受領確認済み（${acknowledged}）`);
   const at = occurredAtOf(ledger, handoverEventId);
   if (at !== null && meta.occurredAt !== null && Date.parse(at) > Date.parse(meta.occurredAt)) {
     throw new Error(`引渡し ${handoverEventId} より前の日時の受領確認は記録できない`);

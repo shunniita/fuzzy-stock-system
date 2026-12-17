@@ -215,6 +215,19 @@ function matchingCheck(snapshot: Snapshot, pending: Pending): SaveCheck | null {
   return snapshot.saveChecks.find(check => check.opId === pending.opId && check.attempt === attemptOf(pending)) ?? null;
 }
 
+// 照会で得た件数だけでは、索引の欠落を「まだ1件も保存していない」と区別できない。
+function resumableCount(snapshot: Snapshot, pending: Pending): number {
+  const saved = savedCount(snapshot, pending);
+  if (saved === 0 ? snapshot.revision !== pending.baseRevision : snapshot.lastWriter !== pending.opId) {
+    throw new Error('保存済みの操作索引と台帳の版が一致しない');
+  }
+  const last = pending.units[saved - 1];
+  if (last && (!sameValue(snapshot.ledger, last.ledger) || !sameValue(snapshot.supply, last.supply) || !sameValue(snapshot.conflictReviews, last.conflictReviews))) {
+    throw new Error('保存途中の最後の記録と台帳が一致しない');
+  }
+  return saved;
+}
+
 function settlementContext(store: StoreLike, current: Snapshot, pending: Pending): SettlementContext {
   try {
     const requested = deepFreeze(checkedPending(pending));
@@ -233,11 +246,8 @@ function settlementContext(store: StoreLike, current: Snapshot, pending: Pending
     }
     if (owned === null || head.snapshot.saveChecks.some(check => check.opId === requested.opId) || !sameValue(head.snapshot, current)) return { kind: 'conflict' };
     let saved: number;
-    try { saved = savedCount(head.snapshot, owned); }
+    try { saved = resumableCount(head.snapshot, owned); }
     catch { return { kind: 'conflict' }; }
-    if (saved === 0 ? head.snapshot.revision !== owned.baseRevision : head.snapshot.lastWriter !== owned.opId) return { kind: 'conflict' };
-    const last = owned.units[saved - 1];
-    if (last && (!sameValue(head.snapshot.ledger, last.ledger) || !sameValue(head.snapshot.supply, last.supply) || !sameValue(head.snapshot.conflictReviews, last.conflictReviews))) return { kind: 'conflict' };
     return { ...head, kind: 'ready', pending: owned, saved };
   } catch (error) {
     return { kind: 'failed', reason: reasonOf(error) };
@@ -533,8 +543,10 @@ function appendedIds(before: Pick<UnitState, 'ledger' | 'supply' | 'conflictRevi
   const lots = { ...before.ledger.lots };
   for (const event of events) {
     for (const change of event.changes) {
-      if (!sameValue(change.before, lots[change.after.id] ?? null)) throw new Error('確定する単位の変更前の保管単位が現在の状態と違う');
-      lots[change.after.id] = change.after;
+      const id = change.after.id;
+      if (!sameValue(change.before, Object.hasOwn(lots, id) ? lots[id] : null)) throw new Error('確定する単位の変更前の保管単位が現在の状態と違う');
+      // 利用者が付けたIDを継承プロパティの読み書きにしない。
+      Object.defineProperty(lots, id, { value: change.after, enumerable: true, configurable: true, writable: true });
     }
   }
   if (!sameValue(lots, after.ledger.lots) || (events.length === 0 && !sameValue(before.ledger, after.ledger)) || (log.length === 0 && !sameValue(before.supply, after.supply))) throw new Error('確定する単位の現在値が記録に対応していない');
@@ -852,7 +864,7 @@ export function replace(store: StoreLike, current: Snapshot | null, next: Record
   const loaded = load(store);
   if (loaded.kind === 'unreadable') throw new Error(loaded.reason);
   if (loaded.kind === 'ok' && loaded.pending !== null) throw new Error('保存中の操作を確かめてから初期化する');
-  if (current === null ? loaded.kind !== 'empty' : loaded.kind !== 'ok' || loaded.snapshot.revision !== current.revision) throw new Error('保存先の状態が変わっている');
+  if (current === null ? loaded.kind !== 'empty' : loaded.kind !== 'ok' || !sameSnapshot(loaded.snapshot, current)) throw new Error('保存先の状態が変わっている');
   const snapshot = snapshotFrom(next, current === null ? 0 : current.revision + 1);
   const previousHead = store.getItem('fuzzy-stock/head');
   const slot = previousHead === 'A' ? 'B' : 'A';
@@ -873,12 +885,25 @@ export function replace(store: StoreLike, current: Snapshot | null, next: Record
   return snapshot;
 }
 
+// 低水準のloadは不一致のpendingも保全して返す。画面と明示復旧では照会できるかまで同じ条件で判定する。
+export function loadForStartup(store: StoreLike): LoadResult {
+  const loaded = load(store);
+  if (loaded.kind === 'ok' && loaded.pending !== null) {
+    try {
+      if (loaded.snapshot.saveChecks.some(check => check.opId === loaded.pending?.opId)) throw new Error('保存途中の操作と解消記録が一致しない');
+      resumableCount(loaded.snapshot, loaded.pending);
+    }
+    catch (error) { return { kind: 'unreadable', reason: reasonOf(error) }; }
+  }
+  return loaded;
+}
+
 // 古いpendingの削除は見出しの切り替えより前に置く。切り替えのあとに消すと、削除だけが失敗したとき、保存先は新しい記録なのに
 // 失敗が返り、新しい写しのそばに古いpendingが残って記録が止まったままになる。切り替えが失敗したらpendingを書き戻す。
 export function confirmedUnreadableReset(store: StoreLike, next: RecordContents): Snapshot {
   try { recoverInterruptedReset(store); }
   catch { /* 明示的な置換では、復旧不能な退避自体も新しい退避の中へ保持してから進む。 */ }
-  if (load(store).kind !== 'unreadable') throw new Error('読み込める記録には通常の初期化を使う');
+  if (loadForStartup(store).kind !== 'unreadable') throw new Error('読み込める記録には通常の初期化を使う');
   let revision = 0;
   try { revision = readHead(store).snapshot.revision + 1; }
   catch { /* 元の版を確かめられない明示初期化は版0から始める。 */ }

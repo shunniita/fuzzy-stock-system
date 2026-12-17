@@ -1,4 +1,4 @@
-import { ConfirmationRequired, hold, release, split, voidOf, type Inclusion, type Issue, type Ledger, type LedgerEvent, type Lot, type Meta, type Project } from '../domain/ledger.ts';
+import { materialUsesOf, ConfirmationRequired, hold, release, split, voidOf, type Inclusion, type Issue, type Ledger, type LedgerEvent, type Lot, type Meta, type Project } from '../domain/ledger.ts';
 import type { CaseMaster, Master } from '../domain/masters.ts';
 import {
   acknowledgeReturn,
@@ -34,8 +34,8 @@ import {
 } from '../domain/supply.ts';
 import { checkField, choiceField, h, section, selectField, textField, type Values } from './dom.ts';
 import { fixSubject, otherOperations } from './subject-actions.ts';
-import { amount, amountFields, countOrUnknown, quantityValue, codeTarget, itemFields, placeOptions, projectField, projectKey, projectOf } from './fields.ts';
-import { caseRef, itemNameText, itemRef, jst, locationRef, projectText, quantityText, tokyoText } from './format.ts';
+import { amount, amountFields, arrivalIds, arrivalKey, countOrUnknown, quantityValue, codeTarget, itemFields, placeOptions, projectField, projectKey, projectOf } from './fields.ts';
+import { basisLabel, caseRef, itemNameText, itemRef, jst, locationRef, projectText, quantityText, tokyoText } from './format.ts';
 import type { Masters } from '../domain/masters.ts';
 import { own, requireActive } from '../domain/masters.ts';
 import { consumablesOf, replenishmentOf, stockOf } from '../domain/packaging.ts';
@@ -291,7 +291,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
         const units: State[] = [received];
         let supply = received.supply;
         let notice: string | undefined;
-        let recorded = 0;
+        let lastRow = 0;
         // 記録された最後の操作ID。受け取りは実際に受け取った数の記録（基本ID-c）まで一組。
         let lastId = suffixed(m.eventId, 'c');
         for (const row of rows) {
@@ -301,11 +301,11 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
             const good = quantityValue(row.good, v.step?.(`r${row.index}good`));
             supply = allocateArrival(received.ledger, supply, { ...m, eventId: suffixed(m.eventId, `a${row.index}`) }, row.requestId, { receiptLotId: v.text('newId'), arrived, good });
             units.push({ ledger: received.ledger, supply });
-            recorded += 1;
+            lastRow = row.index;
             lastId = suffixed(m.eventId, `a${row.index}`);
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
-            notice = `受け取りは記録した。割り当ては拒否した（${row.index}行目：${reason}）。${recorded}行目までを記録した。最後に記録した操作は${lastId}`;
+            notice = `受け取りは記録した。割り当ては拒否した（${row.index}行目：${reason}）。${lastRow}行目までを記録した。最後に記録した操作は${lastId}`;
             break;
           }
         }
@@ -369,7 +369,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
       ],
       // 一部だけ交換するときは、先に分けて、分けた分の予備を外す。数えて分けるので根拠は数えた。
       run: (s, m, v, inclusion) => {
-        // 分割・解除は案件・用途を変えないので、共通・所属不明の予備を外しても案件・用途用にはならない（案件・用途への割当は案件・用途間の融通で、未実装）。
+        // 分割・解除は案件・用途を変えないので、共通・所属不明の予備を外しても案件・用途用にはならない。
         if (s.ledger.lots[v.text('lot')]?.project.kind !== 'case') throw new Error('予備から案件・用途用への交換は、案件・用途に属する予備だけ');
         const note = v.text('note');
         const raw = v.text('value').trim();
@@ -410,13 +410,15 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
         choiceField(
           'arrival',
           '割り当て',
-          Object.values(ctx.supply().requests).flatMap((r) => r.arrivals.map((a): [string, string] => [`${r.id}/${a.id}`, `${r.id}への割り当て${a.id}：到着${a.arrived}・良品${a.good}（保管単位${a.receiptLotId}${r.cancelled ? '、依頼は取消済み' : ''}）`])),
+          Object.values(ctx.supply().requests).flatMap((r) => r.arrivals.map((a): [string, string] => [arrivalKey(r.id, a.id), `${r.id}への割り当て${a.id}：到着${a.arrived}・良品${a.good}（保管単位${a.receiptLotId}${r.cancelled ? '、依頼は取消済み' : ''}）`])),
         ),
         textField('arrived', '訂正後の届いた数', 'number'),
         textField('good', '訂正後の使える数', 'number'),
       ],
       run: (s, m, v) => {
-        const [requestId, arrivalId] = v.text('arrival').split('/') as [string, string];
+        const ids = arrivalIds(v.text('arrival'));
+        if (!ids) throw new Error('割り当てを選び直す');
+        const [requestId, arrivalId] = ids;
         const arrived = v.text('arrived').trim();
         const good = v.text('good').trim();
         if (arrived === '' || good === '') throw new Error('訂正後の届いた数と使える数を入力する');
@@ -480,8 +482,9 @@ const receiptField = (ctx: Ctx) =>
   ), 'lot');
 
 // 受け入れた現物（元のまとまりそのもので、まとめ直し済みでない）か。数え直しで実際に受け取った数の扱いを選ばせる対象。
-function isReceiptLot(ctx: Ctx, lotId: string): boolean {
-  return ctx.supply().receipts[lotId] !== undefined && ctx.ledger().lots[lotId]?.mergedInto === null;
+function isReceiptLot(ledger: Ledger, supply: Supply, lotId: string): boolean {
+  return Object.hasOwn(supply.receipts, lotId) && ledger.lots[lotId]?.mergedInto === null
+    && !Object.values(ledger.lots).some(lot => lot.mergedInto === lotId);
 }
 
 // 受け入れた現物を数え直すとき、実際に受け取った数の扱いを必須で選ばせる。台帳の数え直しは現在の残数の確認で、
@@ -498,15 +501,48 @@ export function recountWithReceiptChoice(base: UiOp, ctx: Ctx): UiOp {
         ['keep', '実際に受け取った数は変えない（現在の残数の確認）'],
       ]);
       choice.hidden = true;
+      const materialNote = h('p', { role: 'status' }, '残数の確認だけでは材料の使用数は変わりません。');
+      const target = selectField('materialUse', '着手時の材料使用数の訂正', []);
+      const select = target.querySelector('select')!;
+      const details = h('fieldset', {}, h('legend', {}, '材料使用数の訂正'),
+        textField('materialValue', '訂正後の使用数（使わなかった場合は0）', 'number'),
+        selectField('materialBasis', '訂正後の使用数の根拠', [['', '選ぶ'], ['counted', '数えた'], ['approximate', 'だいたい']]),
+        textField('materialReason', '訂正理由'));
+      const receipt = choice.querySelector('select')!;
+      let hasRepair = false;
+      const showCorrection = () => {
+        const correcting = select.value !== '';
+        details.hidden = details.disabled = !correcting;
+        for (const input of details.querySelectorAll('input,select')) (input as HTMLInputElement | HTMLSelectElement).value = '';
+        for (const field of fields.slice(2)) field.hidden = correcting;
+        materialNote.hidden = correcting || (target.hidden && !hasRepair);
+        if (!choice.hidden) receipt.value = correcting ? 'keep' : '';
+        receipt.disabled = correcting;
+      };
+      select.addEventListener('change', showCorrection);
+      target.hidden = details.hidden = details.disabled = true;
+      materialNote.hidden = true;
       fields[0]?.querySelector('select[name=lot]')?.addEventListener('change', (e) => {
-        choice.hidden = !isReceiptLot(ctx, (e.target as HTMLSelectElement).value);
+        const lotId = (e.target as HTMLSelectElement).value;
+        const ledger = ctx.ledger();
+        choice.hidden = !isReceiptLot(ledger, ctx.supply(), lotId);
+        const rows = materialUsesOf(ledger, lotId);
+        const uses = new Set(ledger.history.flatMap(e => e.kind === 'use' && e.lotId === lotId ? [e.eventId] : []));
+        hasRepair = ledger.history.some(e => e.kind === 'reworkPart' && e.action === 'replace' && uses.has(e.useEventId));
+        const unit = own(ledger.lots, lotId)?.unit ?? '';
+        select.replaceChildren(h('option', { value: '' }, '残数だけを確認する'), ...rows.map(row =>
+          h('option', { value: row.useId }, `${jst(row.at)}・${row.product}・${row.value === null ? '不明' : row.value + unit}（${basisLabel[row.basis]}）・${row.useId}`)));
+        target.hidden = rows.length === 0;
+        receipt.value = '';
+        showCorrection();
       });
-      return [...fields, choice];
+      return [fields[0]!, target, details, ...fields.slice(1), choice, materialNote];
     },
     run: (s, m, v, inclusion) => {
       const lotId = v.text('lot');
-      const targeted = s.supply.receipts[lotId] !== undefined && s.ledger.lots[lotId]?.mergedInto === null;
+      const targeted = isReceiptLot(s.ledger, s.supply, lotId);
       const effect = v.text('receiptEffect');
+      if (targeted && v.text('materialUse') && effect !== 'keep') throw new Error('使用数の訂正では実際に受け取った数は変えない');
       if (targeted && effect === '') throw new Error('実際に受け取った数の扱いを選ぶ（受け取りとして記録されている現物の数え直し）');
       // 逆算は、数え直しで台帳の数量が置き換わる前の、減らした記録から求める。
       const derived = targeted && effect === 'derive' && v.text('value').trim() !== '' ? receivedFromRemaining(s.ledger, lotId, quantityValue(v.text('value').trim(), v.step?.('value'))) : null;
@@ -540,8 +576,8 @@ export function recountWithReceiptChoice(base: UiOp, ctx: Ctx): UiOp {
 
 // 判定日。納期の三状態の判定に使う。既定は当日（日本時間）で、利用者が選び直せる。
 const todayJst = (): string => tokyoText(new Date()).slice(0, 10);
-let asOf = todayJst();
-export const supplyAsOf = (): string => asOf;
+let selectedDate: string | null = null;
+export const supplyAsOf = (): string => selectedDate ?? todayJst();
 
 // 色に頼らず文字で読めるよう、注意が要る行には文頭の語を付け、同じ語で絞れる（UI-08a）。
 const attention = /^(不足 判定不能|過剰割り当て|不要の可能性|不足 .*（(数量確認|中身未確認))/;
@@ -590,9 +626,15 @@ export function renderSupply(ctx: Ctx, rows?: RequestRows): void {
   const needContext = templateNeedContextOf(supply);
   const targets = createHistoryTargetCollector({ ledger, supply });
 
-  const asOfInput = h('input', { type: 'date', name: 'asOf', value: asOf });
+  const asOf = supplyAsOf();
+  // checkDate と同じ年の範囲に絞り、一覧の再描画に使う前に検査する。
+  const asOfInput = h('input', { type: 'date', name: 'asOf', value: asOf, min: '0100-01-01', max: '9999-12-31' });
   asOfInput.addEventListener('change', () => {
-    asOf = asOfInput.value === '' ? todayJst() : asOfInput.value;
+    if (!asOfInput.reportValidity()) {
+      asOfInput.value = asOf;
+      return;
+    }
+    selectedDate = asOfInput.value || null;
     renderSupply(ctx, rows);
     ctx.asOfChanged?.();
   });
@@ -709,7 +751,7 @@ export function renderConsumables(ctx: Ctx): void {
       h(
         'article',
         { class: 'group', 'data-stock': cfg.item },
-        h('h3', {}, `品目${ref}（${name}）`),
+        h('h3', {}, own(ledger.masters.items, cfg.item)?.code === null ? `品目${ref}` : `品目${ref}（${name}）`),
         h('ul', { 'aria-label': `品目${ref}の包装・バラ数量・補充確認` }, ...lines.map((text) => h('li', text.startsWith('補充確認：') ? { class: 'warn' } : {}, text))),
       ),
     );

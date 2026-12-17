@@ -120,22 +120,35 @@ export function countOrUnknown(v: Values, name: string, label: string): number |
 
 export type QuantityTarget = { item: string; unit: string } | 'unitless' | null;
 
+// 通常の選択値は維持し、復元したID自体に区切りがあるときだけ、組をそのまま保持する。
+export function arrivalKey(request: string, arrival: string): string {
+  return request.includes('/') || arrival.includes('/') ? '//' + JSON.stringify([request, arrival]) : `${request}/${arrival}`;
+}
+
+export function arrivalIds(key: string): [string, string] | null {
+  let pair: unknown;
+  try { pair = key.startsWith('//') ? JSON.parse(key.slice(2)) : key.split('/'); }
+  catch { return null; }
+  if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') return null;
+  return [pair[0], pair[1]];
+}
+
 // 数量の欄が指す品目・単位を、同じ入力の選択欄から引く（欄がなければvalue()はnull）。台帳・供給の操作が数量の精度を引くのと同じ対象
 // （選んだまとまり・依頼・必要明細・中断、なければ品目と単位）。数量の欄でなければundefined。
 export function quantityTargetOf(value: (name: string) => string | null, ledger: Ledger, supply: Supply, name: string): QuantityTarget | undefined {
-  const lot = (id: string | null) => (id === null ? null : ledger.lots[id] ?? null);
-  const request = (id: string | null) => (id === null ? null : supply.requests[id] ?? null);
+  const lot = (id: string | null) => (id === null ? null : own(ledger.lots, id) ?? null);
+  const request = (id: string | null) => (id === null ? null : own(supply.requests, id) ?? null);
   const row = /^(m|r)(\d)(value|arrived|good)$/.exec(name);
   if (row) return row[1] === 'm' ? lot(value(`m${row[2]}lot`)) : request(value(`r${row[2]}request`));
   if (name === 'shortageValue') return value('shortageItem') && value('shortageUnit') ? { item: value('shortageItem')!, unit: value('shortageUnit')! } : null;
-  if (!['value', 'affected', 'quantity', 'arrived', 'good', 'received'].includes(name)) return undefined;
+  if (!['value', 'materialValue', 'affected', 'quantity', 'arrived', 'good', 'received'].includes(name)) return undefined;
   const arrival = value('arrival');
-  if (arrival !== null) return request(arrival.split('/')[0] ?? null);
+  if (arrival !== null) return request(arrivalIds(arrival)?.[0] ?? null);
   if (value('request') !== null) return request(value('request'));
   const need = value('need');
-  if (need !== null) return supply.needs[need] ?? null;
+  if (need !== null) return own(supply.needs, need) ?? null;
   const stop = value('stop');
-  if (stop !== null) return ledger.stops[stop] ?? null;
+  if (stop !== null) return own(ledger.stops, stop) ?? null;
   if (value('receipt') !== null) return lot(value('receipt'));
   if (value('lot') !== null) return lot(value('lot'));
   const item = value('item');
