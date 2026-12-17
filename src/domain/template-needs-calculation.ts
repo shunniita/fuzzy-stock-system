@@ -60,11 +60,11 @@ export function templateNeedInfo(masters: Masters, context: TemplateNeedContext,
 
 // 使用可能数は使用済みを差し引いた現物。変更後の必要数だけを差し替える。
 export function templateNeedSurplus(ledger: Ledger, supply: Supply, need: Need) {
-  const view = shortageOf(ledger, { ...supply, needs: { ...supply.needs, [need.id]: need } }, need), { required, used, usable } = view.aux;
+  const view = shortageOf(ledger, { ...supply, needs: { ...supply.needs, [need.id]: need } }, need), { required, assembled, usable } = view.aux;
   const judgement = view.judgement;
-  if (judgement.kind === 'undecidable' || required === null || used === null || usable === null) return { value: null, judgement };
+  if (judgement.kind === 'undecidable' || required === null || assembled === null || usable === null) return { value: null, judgement };
   const step = quantityStepOf(ledger.masters, need.item, need.unit);
-  return { value: Math.max(0, subtractScalar(usable, Math.max(0, subtractScalar(required, used, step)), step)), judgement };
+  return { value: Math.max(0, subtractScalar(usable, Math.max(0, subtractScalar(required, assembled, step)), step)), judgement };
 }
 
 export type TemplateNeedUpdateRow = {

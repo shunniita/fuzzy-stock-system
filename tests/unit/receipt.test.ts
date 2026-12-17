@@ -87,6 +87,18 @@ describe('要件5 受け取りと実際に受け取った数', () => {
     }
   });
 
+  test.each(['R1', '子'])('別の現物を%sへまとめ直して使い切っても、混ざる前の受入数は確定しない', target => {
+    const r = receive(practiceLedger, requested(), 'e1', 'R1', 'label', 100);
+    let ledger = register(r.ledger, meta('e2'), lotOf('別'), 'counted', 5);
+    ledger = split(ledger, meta('s1', 10), 'R1', '子', 'counted', 40);
+    ledger = merge(ledger, meta('m1', 11), '別', target);
+    ledger = use(ledger, meta('u1', 12), 'R1', 'counted', target === 'R1' ? 65 : 60, '架空作業');
+    ledger = use(ledger, meta('u2', 13), '子', 'counted', target === '子' ? 45 : 40, '架空作業');
+    expect(receiptStatusOf(ledger, r.supply, 'R1')).toBe('provisional');
+    const checked = reviseReceipt(ledger, r.supply, meta('c1', 14), 'R1', 100, '実数を確認');
+    expect(receiptStatusOf(ledger, checked, 'R1')).toBe('confirmed');
+  });
+
   test('仮の実際に受け取った数は、受け入れた物を使い切り（分割した分も含めて台帳が0）、確認事項がなければ確定として扱う', () => {
     let { ledger, supply } = receive(practiceLedger, requested(), 'e1', 'R1', 'label', 100);
     ledger = split(ledger, meta('s1', 10), 'R1', 'R1-a', 'counted', 40);

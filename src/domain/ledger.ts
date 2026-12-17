@@ -1,5 +1,5 @@
 import { checkedConsumable, codeOwner, deepFreeze, nextProcessOf, practiceMasters, inScopeAt, inputStepOf, processRef, masterTypeDisplayLabel, own, perBoxAt, quantityStepOf, refOf, reservedCaseIds, unassignedCode, type ConsumableSetting, type LocationMaster, type Master, type Masters, type ProcessMaster, type Source } from './masters.ts';
-import { initialPackaging, checkCaseCode, checkTrialReview, effectiveFrom, masterOf, masterRef, processNameFree, registered, type NewMaster, type TrialReview } from './master-edit.ts';
+import { initialPackaging, checkMasterCode, checkTrialReview, effectiveFrom, masterOf, masterRef, processNameFree, registered, type NewMaster, type TrialReview } from './master-edit.ts';
 import { add, observe, quantityOf, sameQuantity, subtract, sumQuantities, type Basis, type Observation, type Quantity } from './quantity.ts';
 import { positivePartMinus, sumScalars, sumScalarsFinal, validateScalar, type Step } from './scalar.ts';
 import type { Scan } from './code.ts';
@@ -194,7 +194,9 @@ export type LastCount = { value: number; eventId: string };
 export type Meta = { eventId: string; occurredAt: string | null; recordedAt: string; actor: string; scan?: Scan };
 
 // 原因不明も正常な選択肢として確定できる（REC-01c）。記述は数量を変えない（REC-06）。
-export type Cause = { kind: 'unknown' } | { kind: 'stated'; text: string };
+export type MaterialCorrection = { useId: string; basis: 'counted' | 'approximate'; value: number; text: string };
+type MaterialCause = MaterialCorrection & { kind: 'materialCorrection'; previous: { basis: Basis; value: number | null } };
+export type Cause = { kind: 'unknown' } | { kind: 'stated'; text: string } | MaterialCause;
 
 // 手元から減らす操作。保留した操作を後から同じ引数で適用できるよう、引数をそのまま履歴に持つ。
 export type Decrease = { lotId: string; basis: Basis; value: number | null } & (
@@ -349,18 +351,17 @@ function commit(ledger: Ledger, detail: EventDetail, meta: Meta, lots: Lot[], is
   if (actor && !actor.active) throw new Error(`担当者 ${meta.actor} は利用停止中`);
   // 既存の事項に許す変更は、未解決から解消への一度だけ。それ以外の同じIDは作成でも上書きでも拒否する（CHK-03）。
   for (const issue of issues) {
-    const existing = ledger.issues[issue.id];
+    const existing = own(ledger.issues, issue.id);
     if (existing && !(existing.resolution === null && issue.resolution !== null)) {
       throw new Error(`確認事項ID ${issue.id} は使用済み`);
     }
   }
-  const next = { ...ledger.lots };
-  for (const lot of lots) next[lot.id] = lot;
+  const next = { ...ledger.lots, ...Object.fromEntries(lots.map(lot => [lot.id, lot])) };
   const nextIssues = { ...ledger.issues };
   for (const issue of issues) nextIssues[issue.id] = issue;
   const nextStops = { ...ledger.stops };
   for (const stop of stops) nextStops[stop.id] = stop;
-  const changes = lots.map((after) => ({ before: ledger.lots[after.id] ?? null, after }));
+  const changes = lots.map((after) => ({ before: own(ledger.lots, after.id) ?? null, after }));
   const event = { ...meta, ...detail, changes };
   const itemLabels = captureItemLabels(masters, ledgerEventItemIds(event, { ledger: { ...ledger, lots: next, issues: nextIssues, stops: nextStops }, supply: null }, forward));
   const result = deepFreeze({
@@ -385,7 +386,7 @@ export function beginAlternativeRecord(ledger: Ledger, meta: Meta, operation: Al
 }
 
 function open(ledger: Ledger, id: string): Lot {
-  const lot = ledger.lots[id];
+  const lot = own(ledger.lots, id);
   if (!lot) throw new Error(`保管単位 ${id} がない`);
   if (lot.mergedInto !== null) throw new Error(`保管単位 ${id} は ${lot.mergedInto} へ統合済み`);
   return lot;
@@ -441,7 +442,7 @@ function requireUsableProcess(masters: Masters, process: Process): void {
 }
 
 function unused(ledger: Ledger, id: string): void {
-  if (ledger.lots[id]) throw new Error(`保管単位ID ${id} は使用済み`);
+  if (own(ledger.lots, id)) throw new Error(`保管単位ID ${id} は使用済み`);
 }
 
 type NewLot = Pick<Lot, 'id' | 'item' | 'unit' | 'project' | 'location'>;
@@ -485,6 +486,10 @@ export function start(ledger: Ledger, meta: Meta, lot: NewLot, process: Process,
     if (e?.kind !== 'use') throw new Error(`材料の使用記録 ${id} がない`);
     if (isVoided(ledger, id)) throw new Error(`材料の使用記録 ${id} は記録誤りとして取消済み`);
     if (startOfMaterial(ledger, id)) throw new Error(`材料の使用記録 ${id} は別の作業の開始に対応付け済み`);
+    const material = e.changes.find(c => c.after.id === e.lotId)?.after ?? own(ledger.lots, e.lotId);
+    if (!material || (material.project.kind !== 'common' && !sameProject(material.project, lot.project))) {
+      throw new Error(`材料 ${e.lotId} は作業と同じ案件・用途または共通在庫から選ぶ。別の案件・用途から使うときは先に振替を記録する`);
+    }
     if (isAfter(occurredAtOf(ledger, id), meta.occurredAt)) throw new Error(`材料の使用記録 ${id} は作業の開始より後の日時なので、この作業の開始には対応付けない`);
   }
   if (new Set(materials).size !== materials.length) throw new Error('同じ材料の使用記録を重ねて対応付けない');
@@ -805,6 +810,35 @@ function reflectedIn(history: readonly LedgerEvent[], lot: Lot): LedgerEvent[] {
 // 差異は減算規則で求めるので、訂正前が不明なら差異も不明になる。
 // 今の数量に反映済みの操作より後と言えない数え直しは、置き換えると後の操作を消しうるので回答を求める（REC-03b・NFR-08b）。
 // 含まれていなかった・不明なら、正しい数を自動では求めず、記録だけ残して確認事項を開く。
+// 元の使用と推計は当時の証拠として残す。訂正は確認した順に上書きし、数量の差分は加算しない。
+export function materialCorrections(ledger: Ledger): Map<string, MaterialCause> {
+  const latest = new Map<string, MaterialCause>();
+  for (const e of ledger.history) {
+    if (e.kind === 'recount' && e.applied && e.cause.kind === 'materialCorrection') latest.set(e.cause.useId, e.cause);
+  }
+  return latest;
+}
+
+export function materialUsesOf(ledger: Ledger, lotId: string) {
+  const resolved = new Set(ledger.history.flatMap(e => e.kind === 'resolve' ? [e.issueId] : []));
+  const starts = new Map<string, string>();
+  const latest = materialCorrections(ledger);
+  for (const e of ledger.history) if (e.kind === 'start') for (const id of e.materials) starts.set(id, e.lotId);
+  return ledger.history.flatMap(e => {
+    if (e.kind !== 'use' || e.lotId !== lotId || !starts.has(e.eventId)) return [];
+    if (!e.applied && e.inclusion !== 'included' && !resolved.has(e.eventId)) return [];
+    const { basis, value } = latest.get(e.eventId) ?? e;
+    return [{ useId: e.eventId, product: starts.get(e.eventId)!, at: occurredAtOf(ledger, e.eventId), basis, value }];
+  });
+}
+
+export function correctMaterialUse(ledger: Ledger, meta: Meta, lotId: string, remaining: number, input: MaterialCorrection, answer?: Inclusion): Ledger {
+  const current = materialUsesOf(ledger, lotId).find(row => row.useId === input.useId);
+  if (!current) throw new Error('この保管単位で作業の開始に使った材料を選ぶ');
+  const previous = { basis: current.basis, value: current.value };
+  return recount(ledger, meta, lotId, remaining, { ...input, kind: 'materialCorrection', previous }, answer);
+}
+
 export function recount(ledger: Ledger, meta: Meta, lotId: string, value: number, cause: Cause, answer?: Inclusion): Ledger {
   const lot = open(ledger, lotId);
   notBeforeCreation(ledger, lot, meta.occurredAt);
@@ -818,8 +852,14 @@ export function recount(ledger: Ledger, meta: Meta, lotId: string, value: number
   const inclusion = unordered.length > 0 ? (answer ?? null) : null;
   const detail = { kind: 'recount', lotId, value, compared: lot.quantity, cause: { ...cause }, difference, inclusion, answeredFor: unordered.map(opIdOf) } as const;
   if (inclusion === null || inclusion === 'included') {
-    return commit(ledger, { ...detail, applied: true }, meta, [{ ...lot, quantity, lastCount: countOf(meta.eventId, 'counted', value) }]);
+    const next = commit(ledger, { ...detail, applied: true }, meta, [{ ...lot, quantity, lastCount: countOf(meta.eventId, 'counted', value) }]);
+    if (cause.kind === 'materialCorrection') {
+      validateMaterialCorrections(next);
+      validateRemovals(next);
+    }
+    return next;
   }
+  if (cause.kind === 'materialCorrection') throw new Error('材料の使用を含む現在の残数を確認してから訂正する');
   return commit(ledger, { ...detail, applied: false }, meta, [], [{ id: meta.eventId, lotId, reason: 'lateEntry', resolution: null }]);
 }
 
@@ -834,7 +874,7 @@ export function totalOf(ledger: Ledger, item: string, include: (lot: Lot) => boo
 // apply は保留した操作を元の操作IDと実際の日時のまま親へ適用し、close は親から減らさずに閉じる。対象の事項だけを閉じる（CHK-04）。
 // 保留後に数え直していれば、その確認に保留の操作が含まれていたかを減算と同じ判定で確かめ、二重に減らさない（REC-03b）。
 export function resolveIssue(ledger: Ledger, meta: Meta, issueId: string, outcome: Outcome, answer?: Inclusion): Ledger {
-  const issue = ledger.issues[issueId];
+  const issue = own(ledger.issues, issueId);
   if (!issue) throw new Error(`確認事項 ${issueId} がない`);
   if (issue.resolution !== null) throw new Error(`確認事項 ${issueId} は解消済み`);
   let lots: Lot[] = [];
@@ -1076,7 +1116,10 @@ export function voidRecord(ledger: Ledger, meta: Meta, targetEventId: string, re
   // 日時の訂正で開いた事項（操作ID@time）のうち、順序の前提がこの操作を含むもの（この操作自身の事項と、
   // この操作を反映済みとして前後を比べた数え直しの事項）は、取り消した操作について照合を求め続けないよう、先に解消させる。
   const timeIssueOpen = openIssues(ledger).some((i) => i.reason === 'timeCorrected' && timePremiseOf(ledger, i.id).includes(targetEventId));
-  if (ledger.issues[targetEventId]?.resolution === null || timeIssueOpen) {
+  // 負数で保留して台帳に反映していない記録は、取り消せば保留の理由ごとなくなるので、確認事項を同じ記録で閉じる。
+  const ownIssue = own(ledger.issues, targetEventId);
+  const closesOwn = ownIssue !== undefined && ownIssue.resolution === null && ownIssue.reason === 'negative' && !target.applied;
+  if ((ownIssue?.resolution === null && !closesOwn) || timeIssueOpen) {
     throw new Error(`操作 ${targetEventId} には未解決の確認事項がある。先に解消する`);
   }
   // 数が不明の減算は残数を不明にしており、足し戻しても元の数量にならない。
@@ -1092,7 +1135,8 @@ export function voidRecord(ledger: Ledger, meta: Meta, targetEventId: string, re
   const at = chain.findIndex((e) => e.kind !== 'recount' && opIdOf(e) === targetEventId);
   const lot = at >= 0 ? carriedTo(ledger, source) : null;
   const detail = { kind: 'void', targetEventId, lotId: source.id, reason, applied: lot !== null } as const;
-  if (lot === null) return commit(ledger, detail, meta, []);
+  const closed: Issue[] = closesOwn ? [{ ...ownIssue, resolution: { eventId: meta.eventId, outcome: 'close', actor: meta.actor } }] : [];
+  if (lot === null) return commit(ledger, detail, meta, [], closed);
   // 足し戻すと、表示の数（ラベル・パッケージ）やだいたいの誤りを取り消しても中身未確認・約が残り、根拠が劣化する。
   // 最後に数えた数（なければ保管単位を作った記録）の数量から、誤りを除いて引き直して戻す。引き直せない操作が間にあれば足し戻す。
   const restored = rebuiltWithout(ledger, lot, targetEventId) ?? add(lot.quantity, quantityOf(observeFor(ledger, lot, meta.eventId, target.basis, target.value)), quantityStepOf(ledger.masters, lot.item, lot.unit));
@@ -1111,8 +1155,11 @@ function rebuiltWithout(ledger: Ledger, lot: Lot, excludedOpId: string): Quantit
   if (base === undefined) return undefined;
   let quantity: Quantity = base;
   for (const e of withoutCancelled(ledger, chain.slice(1)).filter((x) => opIdOf(x) !== excludedOpId)) {
-    if (isDecreaseEvent(e) && e.applied && e.lotId === lot.id) {
-      quantity = subtract(quantity, quantityOf(observeFor(ledger, lot, e.eventId, e.basis, e.value)), quantityStepOf(ledger.masters, lot.item, lot.unit));
+    // 保留を適用した時の減算も、元の観測の根拠で引き直す。
+    const applied = e.kind === 'resolve' && e.outcome === 'apply';
+    const origin = applied ? ledger.history.find(x => x.eventId === e.issueId) : e;
+    if (origin && isDecreaseEvent(origin) && (origin.applied || applied) && origin.lotId === lot.id) {
+      quantity = subtract(quantity, quantityOf(observeFor(ledger, lot, origin.eventId, origin.basis, origin.value)), quantityStepOf(ledger.masters, lot.item, lot.unit));
     } else if (e.kind === 'merge') {
       const from = e.changes.find((c) => c.after.mergedInto === lot.id)?.after;
       // 除く操作・取り消し済みの操作を含む統合時の数量で代えると誤りが残るので、そのときは全体を足し戻しに任せる。
@@ -1177,12 +1224,13 @@ function inProcessTotalAt(ledger: Ledger, stop: StopScope, occurredAt: string | 
     if (e.kind === 'correctTime') continue;
     const before = totalIn(e.changes.map((c) => c.before));
     const after = totalIn(e.changes.map((c) => c.after));
-    if (before.kind !== 'known' || after.kind !== 'known') return null;
-    if (after.numeric.value === before.numeric.value) continue;
+    if (before.kind === 'known' && after.kind === 'known' && after.numeric.value === before.numeric.value) continue;
     // 保留の「適用」は元の操作の日時の変化なので、解消した日時ではなくopIdOfで引く。
     const at = occurredAtOf(ledger, opIdOf(e));
     if (at === null) return null;
-    if (isAfter(at, occurredAt)) terms.push(before.numeric.value, -after.numeric.value);
+    if (!isAfter(at, occurredAt)) continue;
+    if (before.kind !== 'known' || after.kind !== 'known') return null;
+    terms.push(before.numeric.value, -after.numeric.value);
   }
   return sumScalarsFinal(terms, quantityStepOf(ledger.masters, stop.item, stop.unit));
 }
@@ -1193,7 +1241,7 @@ function stopViolations(ledger: Ledger): Map<string, string> {
   for (const e of ledger.history) {
     const stopId = e.kind === 'stop' ? e.stop.id : e.kind === 'stopUpdate' ? e.stopId : null;
     const affected = e.kind === 'stop' ? e.stop.affected : e.kind === 'stopUpdate' ? e.affected : null;
-    const stop = stopId === null ? undefined : ledger.stops[stopId];
+    const stop = stopId === null ? undefined : own(ledger.stops, stopId);
     if (!stop || affected === null) continue;
     const total = inProcessTotalAt(ledger, stop, occurredAtOf(ledger, e.eventId));
     if (total !== null && affected > total) found.set(e.eventId, `影響数${affected}が工程内数${total}の内数でなくなる`);
@@ -1237,7 +1285,7 @@ export function recordStop(ledger: Ledger, meta: Meta, s: Omit<Stop, 'id' | 'res
 }
 
 function openStop(ledger: Ledger, stopId: string): Stop {
-  const stop = ledger.stops[stopId];
+  const stop = own(ledger.stops, stopId);
   if (!stop) throw new Error(`中断 ${stopId} がない`);
   if (stop.resumedBy !== null) throw new Error(`中断 ${stopId} は作業の再開済み`);
   return stop;
@@ -1327,7 +1375,7 @@ export function productionTallyOf(ledger: Ledger, e: LedgerEvent, voided: (event
   if (e.kind === 'rework') kinds.push('reworkStarted');
   // 負数・後入力で保留した引渡しは、適用して解消するまで数えない。根拠なしに「閉じる」だけでは、引渡しが実際にあったか分からない。
   // 確認に含まれていたと答えた引渡しは、数量に反映済みなので数える。
-  if (e.kind === 'handover' && from.stage.kind === 'awaitingHandover' && (e.applied || e.inclusion === 'included' || ledger.issues[e.eventId]?.resolution?.outcome === 'apply')) {
+  if (e.kind === 'handover' && from.stage.kind === 'awaitingHandover' && (e.applied || e.inclusion === 'included' || own(ledger.issues, e.eventId)?.resolution?.outcome === 'apply')) {
     kinds.push('handedOver');
   }
   if (e.kind === 'stage') {
@@ -1418,7 +1466,7 @@ type TrialRequest = { action: 'trial'; type: 'item' | 'location'; id: string; re
 
 export type MasterRequest =
   | TrialRequest
-  | { action: 'register'; master: NewMaster }
+  | { action: 'register'; master: NewMaster; reason?: string }
   | { action: 'rename'; type: 'item' | 'location' | 'case' | 'process'; id: string; name: string; reason: string }
   | { action: 'deactivate' | 'reactivate'; type: Master['type']; id: string; reason: string }
   | { action: 'code'; type: 'item' | 'location' | 'case'; id: string; code: string; reason: string }
@@ -1433,7 +1481,7 @@ export type MasterRequest =
 
 export type MasterChange = { before: Master | null; after: Master };
 
-function knownZero(q: Quantity): boolean {
+export function knownZero(q: Quantity): boolean {
   return q.kind === 'known' && q.numeric.value === 0 && !q.numeric.approximate && q.numeric.unconfirmed === 'none';
 }
 
@@ -1487,7 +1535,7 @@ function planActive(ledger: Ledger, meta: Meta, request: Request<'deactivate' | 
 function planCode(ledger: Ledger, request: Request<'code'>, confirmed: boolean): MasterPlan {
   const m = masterOf(ledger.masters, request.type, request.id);
   required(request.code, '品番・コード');
-  if (request.type === 'case') checkCaseCode(request.code);
+  checkMasterCode(request.type, request.code);
   required(request.reason, '理由');
   if (m.type === 'actor' || m.type === 'process') throw new Error(`${masterTypeDisplayLabel[m.type]}には品番・コードがない`);
   if (m.code === request.code) throw new Error('今と同じ品番・コード');
@@ -1762,7 +1810,7 @@ function foundItemWarning(ledger: Ledger, origin: ProvisionalContent, item: stri
 
 // 対応付けの対象になる、見つかった物の未解消の仮の記録。減った物は適用先の分からない減少で、今と同じく閉じるだけにする（要件8.8）。
 function openFound(ledger: Ledger, issueId: string): { issue: Issue; origin: LedgerEvent & ProvisionalContent } {
-  const issue = ledger.issues[issueId];
+  const issue = own(ledger.issues, issueId);
   const origin = ledger.history.find((e) => e.eventId === issueId);
   if (!issue || issue.reason !== 'unassigned' || origin?.kind !== 'provisional') throw new Error(`確認事項 ${issueId} は仮の記録の確認事項ではない`);
   if (issue.resolution !== null) throw new Error(`確認事項 ${issueId} は解消済み`);
@@ -1818,7 +1866,7 @@ export function assignProject(ledger: Ledger, meta: Meta, lotId: string, project
 // 登録情報の変更の入口（要件1〜7）。変えた登録情報の前後を履歴に残し、まとまり・依頼・中断は書き換えない。
 export function changeMasters(ledger: Ledger, meta: Meta, request: MasterRequest, confirmed = false): Ledger {
   const plan = masterPlan(ledger, meta, request, confirmed);
-  const reason = 'reason' in request ? request.reason : null;
+  const reason = 'reason' in request ? request.reason ?? null : null;
   const detail: EventDetail = request.action === 'trial'
     ? { kind: 'master', action: 'trial', reason: request.reason, confirmed: false, masters: plan.changes, review: request.review === null ? null : { ...request.review } }
     : { kind: 'master', action: request.action, reason, confirmed: plan.confirmed, masters: plan.changes };
@@ -2208,14 +2256,16 @@ export type Assembly = { used: Quantity; usedNumeric: number; recorded: number; 
 export function assemblyOf(ledger: Ledger, group: AssemblyGroup, excludedUseId?: string, excludedLotId?: string): Assembly {
   const step = quantityStepOf(ledger.masters, group.item, group.unit);
   const voided = new Set(ledger.history.flatMap((e) => (e.kind === 'void' ? [e.targetEventId] : [])));
+  const corrections = materialCorrections(ledger);
   const inGroup = (g: AssemblyGroup) => sameProject(g.project, group.project) && g.item === group.item && g.unit === group.unit;
   const used: Quantity[] = [], numeric: number[] = [], recorded: number[] = [], rework: number[] = [];
   for (const e of ledger.history) {
     if (e.kind === 'use') {
       const lot = ledger.lots[e.lotId];
       if (!lot || !inGroup(lot) || voided.has(e.eventId) || e.eventId === excludedUseId || lot.id === excludedLotId) continue;
-      used.push(quantityOf(observe(e.eventId, e.basis, e.value, step)));
-      if (e.value !== null) numeric.push(e.value);
+      const actual = corrections.get(e.eventId) ?? e;
+      used.push(quantityOf(observe(e.eventId, actual.basis, actual.value, step)));
+      if (actual.value !== null) numeric.push(actual.value);
     } else if (e.kind === 'removeDefect') {
       if (inGroup(e) && !voided.has(e.eventId)) recorded.push(e.value);
     } else if (e.kind === 'reworkPart' && e.action !== 'replace') {
@@ -2275,6 +2325,40 @@ function voidRemoval(ledger: Ledger, meta: Meta, target: LedgerEvent & { kind: '
   const later = ledger.history.find((e) => e.eventId !== target.eventId && e.kind !== 'void' && !isVoided(ledger, e.eventId) && (e.changes.some((c) => c.after.id === lot.id) || ('lotId' in e && e.lotId === lot.id)));
   if (later) throw new Error(`保管単位 ${lot.id} に後の記録（操作${later.eventId}）がある。先にその記録を取り消す`);
   return commit(ledger, detail, meta, [{ ...lot, quantity: quantityOf(observeFor(ledger, lot, meta.eventId, 'counted', 0)), lastCount: null }]);
+}
+
+// 訂正の対象と直前の値を登録順で照合する。推計明細との照合には元の使用記録を残す。
+export function validateMaterialCorrections(ledger: Ledger): void {
+  if (!ledger.history.some(e => e.kind === 'recount' && e.cause.kind === 'materialCorrection')) return;
+  for (const [index, e] of ledger.history.entries()) {
+    if (e.kind !== 'recount' || e.cause.kind !== 'materialCorrection') continue;
+    const prior = { ...ledger, history: ledger.history.slice(0, index) };
+    const c = e.cause, before = materialUsesOf(prior, e.lotId).find(row => row.useId === c.useId);
+    if (!before || before.basis !== c.previous.basis || before.value !== c.previous.value) {
+      throw new Error('材料の使用記録と訂正前の内容が一致しない');
+    }
+    const change = e.changes[0];
+    if (!e.applied || (e.inclusion !== null && e.inclusion !== 'included') || e.changes.length !== 1 ||
+        change?.after.id !== e.lotId || change.after.lastCount?.eventId !== e.eventId || change.after.lastCount.value !== e.value) {
+      throw new Error('材料の訂正と残数の確認が一致しない');
+    }
+    required(c.text, '訂正理由');
+    if (c.basis !== 'counted' && c.basis !== 'approximate') throw new Error('訂正後の使用数の根拠を選ぶ');
+    observeFor(ledger, change.after, e.eventId, c.basis, c.value);
+    const counted = quantityOf(observeFor(ledger, change.after, e.eventId, 'counted', e.value));
+    if (!sameQuantity(counted, change.after.quantity) || !change.before || !sameQuantity(e.compared, change.before.quantity)) {
+      throw new Error('材料の訂正と残数の記録が一致しない');
+    }
+    const step = quantityStepOf(ledger.masters, change.after.item, change.after.unit);
+    if (!sameQuantity(e.difference, subtract(counted, e.compared, step))) {
+      throw new Error('材料の訂正前後の残数と差異が一致しない');
+    }
+    // 後日の修理は使用履歴のない完成品も対象にできるため、訂正時点だけを検査する。
+    const assembly = assemblyOf({ ...prior, history: [...prior.history, e] }, change.after);
+    if (assembly.removed === null || assembly.usedNumeric < assembly.removed) {
+      throw new Error('訂正すると使用数が取り外した数を下回るか、取り外しの合計を確認できない');
+    }
+  }
 }
 
 // 読み込み時の検査。手直しの廃棄・回収は比べない（使用を記録していない完成品の部品も外せるため）。

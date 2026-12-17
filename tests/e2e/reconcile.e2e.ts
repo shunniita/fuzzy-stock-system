@@ -156,8 +156,14 @@ test('FH-A02: 負数・包含不明・差異申告・適用対象不明を別々
   await recorded(page, 'use', { lot: 'N1', basis: 'counted', value: '15', usedFor: 'A-001 架空作業W1' }, '10:00');
   await record(page, 'use', { lot: 'L1', basis: 'counted', value: '5', usedFor: 'A-001 架空作業W1' }, '08:50');
   await answer(page, 'unknown');
+  await expect(page.locator('#save [data-tone=warning]')).toContainText('後入力の包含が未確認のため未反映');
   await recorded(page, 'declare', { lot: 'D1', note: '棚に30より多く見える（架空）' }, '10:00');
+  await expect(page.locator('#save')).toContainText('数の食い違いのメモ');
+  await expect(page.locator('#save')).not.toContainText('未反映');
+  await expect(page.locator('#input > [role=status]')).not.toContainText('未反映');
   await recorded(page, 'provisional', { direction: 'found', item: '', location: 'T', basis: 'unknown', note: '品目不明の箱（架空の読取文字列 0012-AB）' }, '10:00');
+  await expect(page.locator('#save [data-tone=warning]')).toContainText('適用対象不明（仮の記録）のため未反映');
+  await expect(page.locator('#input > [role=status]')).toContainText('未反映');
   await goTo(page, 'issues');
   await expect(page.locator('#issues tbody tr')).toHaveText([
     /op7.*確認が必要（未解決）.*負数になるため未反映.*N1/,

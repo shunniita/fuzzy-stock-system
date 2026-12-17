@@ -3,7 +3,7 @@ import { creationsOf, occurredAtOf, perBoxOfLot, type Ledger, type Lot, type Sto
 import type { Notice, StockOfItem, StockItem } from '../domain/packaging.ts';
 import type { Basis, Quantity } from '../domain/quantity.ts';
 import { requestProgressOf, type ReceiptStatus, type Reply, type Request, type SupplyEvent, type NeedQuantity, type Need } from '../domain/supply.ts';
-import type { DateStatus, Judgement, RequestSummary, ShortageView, UndecidableReason } from '../domain/shortage.ts';
+import { allocatedReceiptIds, type DateStatus, type Judgement, type RequestSummary, type ShortageView, type UndecidableReason } from '../domain/shortage.ts';
 import { basisLabel, holdLabel, itemRef, jst, locationRef, projectText, quantityText, stopText } from './format.ts';
 import type { ReceiptTemplate } from '../domain/receipt-template.ts';
 import { own, quantityStepOf, type Masters } from '../domain/masters.ts';
@@ -193,22 +193,33 @@ export function shortageLinesText(view: ShortageView, unit: string): string[] {
   return lines;
 }
 
-// 手配対象数は、実効の不足が不明・過剰割り当てのとき0にせず保留と理由を書く（NEED-03a・NEED-04a）。
+// 0と保留を区別し、割り当てや数量を確認する順に理由を示す（NEED-03a・NEED-04a）。
+function orderQuantityText(s: RequestSummary, unit: string): string {
+  if (s.overAllocated.length > 0) return '保留（過剰割り当てのため）';
+  if (s.predatedArrivals.length > 0) return '保留（割り当ての日時が受け取りより前のため）';
+  if (s.predatedRevisions.length > 0) return '保留（実際に受け取った数の訂正の日時が受け取りより前のため）';
+  if (s.tentative) return '保留（不足が確定していないため。数量確認が必要・中身未確認）';
+  if (s.productionCover === null) return '保留（自作分の数量確認が必要）';
+  if (s.toOrder === null) return '保留（不足が不明のため。0ではない）';
+  return `${s.toOrder}${unit}${s.provisionalReceipts.length > 0 ? '（仮の割当を含む）' : ''}`;
+}
+
 export function requestStateText(s: RequestSummary, unit: string): string[] {
-  const toOrder = s.overAllocated.length > 0 ? '保留（過剰割り当てのため）' : s.predatedArrivals.length > 0 ? '保留（割り当ての日時が受け取りより前のため）' : s.predatedRevisions.length > 0 ? '保留（実際に受け取った数の訂正の日時が受け取りより前のため）' : s.tentative ? '保留（不足が確定していないため。数量確認が必要・中身未確認）' : s.toOrder === null ? '保留（不足が不明のため。0ではない）' : `${s.toOrder}${unit}`;
-  const provisional = s.provisionalReceipts.length > 0 ? '（仮の割当を含む）' : '';
   const lines = [
-    `手配対象数 ${toOrder}${s.toOrder === null ? '' : provisional}／依頼済み ${s.ordered}${unit}／依頼の未着 ${s.outstanding}${unit}`,
+    `手配対象数 ${orderQuantityText(s, unit)}／依頼済み ${s.ordered}${unit}／依頼の未着 ${s.outstanding}${unit}`,
     `到着 ${s.arrived}${unit}（不足の解消に充てた良品 ${s.goodApplied}${unit}）。届いた数と使える数は別`,
   ];
+  if (s.productionCover !== null && s.productionCover > 0) {
+    lines.push(`自作で賄う見込み ${s.productionCover}${unit}（作業中・確認待ち・完成後の引渡し待ち。手配対象から差し引き、使用可能な在庫には含めない）`);
+  }
   if (s.provisionalReceipts.length > 0) lines.push(`仮の割当：保管単位${s.provisionalReceipts.join('・')}（実際に受け取った数が仮の数。受け入れた物を使い切って確認事項がなければ確定し、数えて確定することもできる）`);
   for (const o of s.overAllocated) lines.push(`過剰割り当て：保管単位${o.receiptLotId} 実際に受け取った数${o.received}に対して割り当て${o.allocated}。割り当ての訂正で直す`);
   for (const p of s.predatedArrivals) lines.push(`割り当ての日時が受け取りより前：依頼${p.requestId}の割り当て${p.arrivalId}（保管単位${p.receiptLotId}）。受け取りの日時を元に戻すか、割り当ての届いた数を0に訂正する`);
   for (const p of s.predatedRevisions) lines.push(`実際に受け取った数の訂正の日時が受け取りより前：保管単位${p.receiptLotId}の訂正${p.eventId}。受け取りの日時を元に戻すか、受け取りのあとの日時で実際に受け取った数を訂正し直す`);
   if (s.possiblyUnneeded === null) {
-    if (s.outstanding > 0) lines.push('不要の可能性の判定は保留（不足が不明・確定していない、過剰割り当て、または割り当ての日時の食い違いのため）');
+    if (s.outstanding > 0) lines.push(s.productionCover === null ? '不要の可能性の判定は保留（自作分の数量確認が必要）' : '不要の可能性の判定は保留（不足が不明・確定していない、過剰割り当て、または割り当ての日時の食い違いのため）');
   } else if (s.possiblyUnneeded.length > 0) {
-    lines.push(`不要の可能性がある依頼：${s.possiblyUnneeded.join('・')}（未着の合計が不足を超えている。取り消すかは人が判断し、自動では取り消さない）`);
+    lines.push(`不要の可能性がある依頼：${s.possiblyUnneeded.join('・')}（未着の合計が${s.productionCover ? '自作分を引いた' : ''}不足を超えている。取り消すかは人が判断し、自動では取り消さない）`);
   }
   return lines;
 }
@@ -224,7 +235,7 @@ export function supplyOccurredText(ledger: Ledger, e: SupplyEvent): string {
 
 // 依頼の行の納期。全量到着に見えても、その割り当てが過剰割り当て・日時の食い違いで確かでない間は、遅れの判定をしない。
 export function requestHasConflict(r: Request, s: RequestSummary): boolean {
-  const receipts = new Set(r.arrivals.map((a) => a.receiptLotId));
+  const receipts = new Set(allocatedReceiptIds(r));
   return (
     s.overAllocated.some((o) => receipts.has(o.receiptLotId)) ||
     s.predatedArrivals.some((p) => p.requestId === r.id) ||
@@ -234,7 +245,7 @@ export function requestHasConflict(r: Request, s: RequestSummary): boolean {
 
 export function requestDateText(r: Request, s: RequestSummary, d: DateStatus): string {
   if (requestHasConflict(r, s)) return '確認待ち（この依頼の割り当てに、過剰割り当てまたは日時の食い違いがあるため）';
-  const receipts = new Set(r.arrivals.map((a) => a.receiptLotId));
+  const receipts = new Set(allocatedReceiptIds(r));
   return s.provisionalReceipts.some((id) => receipts.has(id)) ? `${dateStatusText(d)}（仮の割当を含む）` : dateStatusText(d);
 }
 
@@ -324,7 +335,9 @@ function replenishmentLines(cfg: StockItem, stock: StockOfItem, notice: Notice):
     notice.levelOnly ? '残量区分のみの開封分がある' : null,
     notice.openIssue ? '未解決の確認事項がある（保留した操作の前の数量を、通常の在庫として断定しない）' : null,
   ].filter((t) => t !== null);
-  return [`補充確認：${replenishmentHead(rule, stock, notice)}（標準依頼数量${rule.standardOrder.value}${rule.standardOrder.unit}）。根拠：${basis.length === 0 ? '数えた数' : basis.join('・')}。確定した判定ではない。依頼は自動では作らない`];
+  const counted = stock.pieces?.kind === 'known' && !stock.pieces.computed;
+  if (basis.length === 0) basis.push(counted ? '数えた数' : '記録上の数');
+  return [`補充確認：${replenishmentHead(rule, stock, notice)}（標準依頼数量${rule.standardOrder.value}${rule.standardOrder.unit}）。根拠：${basis.join('・')}。確定した判定ではない。依頼は自動では作らない`];
 }
 
 // 基準以上の本数を「下回る」とは書かない。

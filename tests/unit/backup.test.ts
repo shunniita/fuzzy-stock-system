@@ -43,6 +43,16 @@ describe('FH-F1A-05・F1-A 1.1・1.2: バックアップの書き出し', () => 
     expect(envelope.crc32).toBe(hex(crc32(utf8(`${created}\n${serialize(snapshot())}`))));
   });
 
+  test.each(['2026-02-29T12:00:00+09:00', '2026-04-31T12:00:00+09:00', '2026-10-07T24:00:00+09:00', '2026-10-07T12:60:00+09:00'])('実在しない作成日時 %s は検査値が合っても復元候補にしない', at => {
+    expect(readBackup(utf8(wrap(serialize(snapshot()), at))).kind).toBe('unreadable');
+  });
+
+  test('作成日時は書き出し時にも暦を検査し、うるう日は往復できる', () => {
+    const leap = '2028-02-29T23:59:59+09:00';
+    expect(readBackup(utf8(backupTextOf(snapshot(), leap)))).toMatchObject({ kind: 'ok', createdAt: leap });
+    expect(() => backupTextOf(snapshot(), '2026-02-29T12:00:00+09:00')).toThrow();
+  });
+
   test('作成日時が日本時間の形でなければ書き出さない', () => {
     expect(() => backupTextOf(snapshot(), '2026-10-07 15:30')).toThrow();
     expect(() => backupTextOf(snapshot(), '')).toThrow();

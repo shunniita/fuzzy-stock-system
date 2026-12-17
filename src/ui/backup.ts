@@ -1,4 +1,5 @@
 import { parseExactJson } from '../domain/exact-json.ts';
+import { checkTime } from '../domain/ledger.ts';
 import type { Snapshot } from './storage.ts';
 import { parse, serialize } from './storage.ts';
 import { requestProgressOf } from '../domain/supply.ts';
@@ -59,8 +60,16 @@ export function recordCountsOf(state: Pick<Snapshot, 'ledger' | 'supply'>): Reco
   };
 }
 
+function createdMatch(createdAt: string): RegExpExecArray | null {
+  const match = createdPattern.exec(createdAt);
+  if (!match) return null;
+  try { checkTime(createdAt, '作成'); }
+  catch { return null; }
+  return match;
+}
+
 function stamp(createdAt: string): string {
-  const m = createdPattern.exec(createdAt);
+  const m = createdMatch(createdAt);
   if (m === null) throw new Error(`作成日時が日本時間の形ではない：${createdAt}`);
   return `${m[1]}${m[2]}${m[3]}-${m[4]}${m[5]}${m[6]}`;
 }
@@ -99,7 +108,7 @@ export function readBackup(bytes: Uint8Array): BackupRead {
   const recoveryText: unknown = Reflect.get(value, 'recovery');
   const expectedKeys = version === 2 ? ['createdAt', 'crc32', 'format', 'notice', 'recovery', 'snapshot', 'version'].sort().join() : envelopeKeys;
   if ((version !== 1 && version !== 2) || Object.keys(value).sort().join() !== expectedKeys || (version === 2 && typeof recoveryText !== 'string') || typeof noticeText !== 'string'
-    || typeof createdAt !== 'string' || !createdPattern.test(createdAt) || typeof checksum !== 'string' || !/^[0-9a-f]{8}$/.test(checksum)
+    || typeof createdAt !== 'string' || createdMatch(createdAt) === null || typeof checksum !== 'string' || !/^[0-9a-f]{8}$/.test(checksum)
     || typeof snapshotText !== 'string') return notBackup;
   if (checksumOf(createdAt, snapshotText + (version === 2 ? `\n${String(recoveryText)}` : '')) !== checksum) {
     return { kind: 'unreadable', reason: '作成時から変わっている（検査値が合わない）。表計算ソフトなどで開いて保存し直したファイルは、復元に使えない' };

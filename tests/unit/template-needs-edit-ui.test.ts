@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { practiceLedger, use, type Meta } from '../../src/domain/ledger.ts';
+import { practiceLedger, recordDefectRemoval, use, type Meta } from '../../src/domain/ledger.ts';
 import { emptySupply, receiveLot } from '../../src/domain/supply.ts';
 import { saveReceiptTemplate } from '../../src/domain/receipt-template.ts';
 import { editTemplateNeeds, followTemplateNeeds, generateTemplateNeeds, templateNeedContextOf } from '../../src/domain/template-needs.ts';
@@ -97,6 +97,13 @@ test('余剰は受け取り18から使用済み3を含めず、必要数0なら�
   const state = { ...received, ledger: use(received.ledger, meta('use', '29'), 'lot', 'counted', 3, '架空の使用') }, need = state.supply.needs['gen-n1']!;
   expect(templateNeedSurplusViewOf(state, { ...need, required: { basis: 'counted', value: 0 } })).toEqual({ value: 15, caution: '' });
   expect(templateNeedSurplusViewOf(state, { ...need, required: { basis: 'label', value: 10 } })).toMatchObject({ value: 8 });
+  const ledger = recordDefectRemoval(state.ledger, meta('remove', '30'), {
+    project: need.project, item: need.item, unit: need.unit, value: 2, reason: '架空の不良', kept: null,
+  });
+  // 手元15、正常な組付け1。必要16なら余りはなく、10なら6個だけ余る。
+  for (const [value, surplus] of [[16, 0], [10, 6]] as const) {
+    expect(templateNeedSurplusViewOf({ ...state, ledger }, { ...need, required: { basis: 'counted', value } })).toMatchObject({ value: surplus });
+  }
   expect(templateNeedSurplusViewOf(state, { ...need, required: { basis: 'unknown', value: null } })).toMatchObject({ value: null, caution: expect.stringContaining('不明') });
 });
 

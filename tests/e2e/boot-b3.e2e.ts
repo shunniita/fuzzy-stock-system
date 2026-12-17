@@ -219,6 +219,7 @@ test('B3 5.1: 別タブの保存後は記録と初期化を止めて再読込す
   const other = await context.newPage();
   other.on('pageerror', error => errors.push(error.message));
   await other.goto('/');
+  await waitForApp(other);
   await record(page, 'register', lot('writer-box', 'P', 'S1', 'counted', '8'));
   await expect(other.locator('#save')).toContainText('別の画面で記録が保存された');
   await expect(other.getByRole('form', { name: '操作の入力' })).toHaveCount(0);

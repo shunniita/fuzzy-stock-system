@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { observe, quantityOf } from '../../src/domain/quantity.ts';
-import { declareDiscrepancy, decreased, openBox, practiceLedger, register, start, use, voidRecord, type Ledger, type Meta } from '../../src/domain/ledger.ts';
+import { correctOccurredAt, declareDiscrepancy, decreased, merge, openBox, practiceLedger, recount, register, split, start, use, voidRecord, type Ledger, type Meta } from '../../src/domain/ledger.ts';
 import { emptySupply } from '../../src/domain/supply.ts';
 import { initial, parse, serialize } from '../../src/ui/storage.ts';
 import { eventText } from '../../src/ui/format.ts';
@@ -77,6 +77,23 @@ describe('p2-box-opening・開封', () => {
     expect(() => parse(forge(c => c.after.id === 'loose' ? { ...c, after: { ...child, location: 'S2' } } : c))).toThrow(/開封/);
     // 親子の対応がない
     expect(() => parse(forge(c => c, { childId: 'other' }))).toThrow(/開封/);
+  });
+
+  test('3.1・3.3: 開封のあとの使用・分割・統合・数え直し・再度の開封・日時の訂正・取消で、数と保存の読み込みが食い違わない', () => {
+    const roundTrip = (l: Ledger): Ledger => { const s = initial(l, emptySupply); expect(parse(serialize(s)).ledger).toEqual(s.ledger); return l; };
+    let l = roundTrip(openBox(boxes('label', 5), meta('open', 10), { lotId: 'box', childId: 'loose', boxes: 2, counted: 1990 }));
+    l = roundTrip(use(l, meta('use', 11), 'loose', 'counted', 10, '架空の作業'));
+    l = roundTrip(split(l, meta('split', 12), 'loose', 'part', 'counted', 100));
+    l = roundTrip(register(l, meta('more', 12), { id: 'more', item: 'S', unit: '本', project: common, location: 'S1' }, 'counted', 5));
+    l = roundTrip(merge(l, meta('merge', 13), 'part', 'more'));
+    l = roundTrip(recount(l, meta('recount', 14), 'box', 3, { kind: 'unknown' }));
+    l = roundTrip(openBox(l, meta('open2', 15), { lotId: 'box', childId: 'loose2', boxes: 3, counted: 3000 }));
+    l = roundTrip(correctOccurredAt(l, meta('fix', 16), 'open', '2026-11-20T09:30:00+09:00'));
+    l = roundTrip(voidRecord(l, meta('void', 17), 'use', '記録の誤り'));
+    expect(l.lots['box']?.quantity).toMatchObject({ numeric: { value: 0 } });
+    expect(l.lots['loose']?.quantity).toMatchObject({ numeric: { value: 1890 } });
+    expect(l.lots['more']?.quantity).toMatchObject({ numeric: { value: 105 } });
+    expect(l.lots['loose2']?.quantity).toMatchObject({ numeric: { value: 3000, unconfirmed: 'none' } });
   });
 
   test('1.4・3.3: だいたいの箱数から開封した写しは、読み込みで拒否する', () => {

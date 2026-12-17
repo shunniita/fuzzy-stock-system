@@ -1,8 +1,8 @@
-import { assemblyOf, createdAtOf, isUsable, openIssues, productionTallyOf, voidOf, type ProductionTally, type HoldReason, type Ledger, type Lot, type Project, type Stop } from './ledger.ts';
+import { assemblyOf, materialCorrections, createdAtOf, isUsable, openIssues, productionTallyOf, voidOf, type ProductionTally, type HoldReason, type Ledger, type Lot, type Project, type Stop } from './ledger.ts';
 import { observe, quantityOf, subtract, sumQuantities, type Quantity } from './quantity.ts';
-import { quantityStepOf, type Masters } from './masters.ts';
+import { own, quantityStepOf, type Masters } from './masters.ts';
 import { addScalar, positivePartMinus, subtractScalar, sumScalars, sumScalarsFinal, type Step } from './scalar.ts';
-import { allocatedToReceipt, checkDate, chronological, orderContradicts, isStaleRevision, needOfGroup, observedBasis, receiptStatusOf, receivedOf, requestProgressOf, sameProject, type DateText, type Supply } from './supply.ts';
+import { allocatedToReceipt, checkDate, chronological, orderContradicts, isStaleRevision, needOfGroup, observedBasis, receiptStatusOf, receivedOf, requestProgressOf, sameProject, type DateText, type Request, type Supply } from './supply.ts';
 import { templateNeedProgressesOf } from './template-needs-progress.ts';
 
 // 不足を求める単位。案件・用途・品目・単位ごとに独立に求める（別の案件・用途・共通・所属不明の現物や、違う単位を混ぜない）。
@@ -151,9 +151,11 @@ export type RequestSummary = {
   // 届いた届いた数と、不足の解消に充てた使える数の合計（取消済みの依頼のものも含む。現物は届いている）。
   arrived: number;
   goodApplied: number;
-  // max(0, 実効の不足 − 未着)。実効の不足が不明、または過剰割り当てがあれば null（0にしない）。
+  // 必要明細の不足のうち、製作中から引渡し前までの現物で賄う見込み。数量が確定しなければ null。
+  productionCover: number | null;
+  // max(0, 実効の不足 − 自作で賄う分 − 未着)。判定を保留するときは null。
   toOrder: number | null;
-  // 群の未着の合計が実効の不足を超えるとき、未着が残っているすべての依頼のID。どの依頼が余分かは決められないので
+  // 群の未着の合計が自作で賄う分を引いた不足を超えるとき、未着が残っているすべての依頼のID。どの依頼が余分かは決められないので
   // 一つに絞らず、利用者が取消を判断する（自動で取り消さない）。保留（実効の不足が不明、または過剰割り当て）なら null。
   possiblyUnneeded: string[] | null;
   // 割り当ての日時が、受け取りの現物ができた日時より前になっているもの（受け取りの日時をあとで訂正したときに生じる。台帳の日時訂正は
@@ -178,6 +180,7 @@ export type RequestSummary = {
 // 記録した順は、受け取りと一組で記録した実際に受け取った数の記録の位置で決める。古い受け取りをあとで割り当てしても、その間に申告した不足は解消しない。
 // absorbed は、自動の不足を減らすのに使われた良品の数。同じ良品を申告の解消にも使わないよう、早く届いた良品から先に除く。
 function settledDeclared(ledger: Ledger, supply: Supply, key: GroupKey, step: Step, declared: readonly { id: string; value: number | null }[], absorbed = 0): number | null {
+  if (declared.length === 0) return 0;
   if (declared.some((d) => d.value === null)) return null;
   const when = (id: string) => {
     const index = supply.log.findIndex((e) => e.eventId === id);
@@ -197,7 +200,7 @@ function settledDeclared(ledger: Ledger, supply: Supply, key: GroupKey, step: St
   const arrivals = chronological(
     Object.values(supply.requests)
       .filter((r) => sameProject(r.project, key.project) && r.item === key.item && r.unit === key.unit)
-      .flatMap((r) => r.arrivals.map((x) => ({ good: x.good, ...arrivedWhen(x) }))),
+      .flatMap((r) => r.arrivals.filter(x => x.good > 0).map((x) => ({ good: x.good, ...arrivedWhen(x) }))),
   );
   // 日時不明をはさんで前後が両立しない並びでは、どの良品がどの申告より後かを決められないので、解消の数も不明にする。
   // 申告と到着は同じ供給の履歴に記録するので、合わせた並びで確かめる（それぞれの並びは両立しても、合わせると両立しないことがある）。
@@ -240,6 +243,22 @@ function effectiveShortageOf(ledger: Ledger, view: ShortageView, supply: Supply,
   return linked[0] ? settledDeclared(ledger, supply, key, step, [linked[0], ...unlinked]) : null;
 }
 
+// 0に訂正した割り当ては履歴に残す。良品が0でも、届いた数が残る限り受入数の確認は必要。
+export function allocatedReceiptIds(request: Request): string[] {
+  return request.arrivals.filter(a => a.arrived > 0).map(a => a.receiptLotId);
+}
+
+// 工程中の現物は在庫には足さない。中断台数は作業中・確認待ちの内数で、引渡済みの分は既に工程から抜けている。
+// 独立した申告や自動判定不能時の代替申告まで製作分で相殺しない。
+function productionCoverOf(ledger: Ledger, view: ShortageView, step: Step): number | null {
+  if (view.shortage === null || view.shortage === 0) return 0;
+  const lots = Object.values(ledger.lots).filter(inGroup(view.key))
+    .filter(lot => lot.mergedInto === null && lot.stage.kind !== 'none' && lot.holds.length === 0);
+  const total = sumQuantities(lots.map(lot => lot.quantity), step);
+  if (total.kind !== 'known' || total.numeric.approximate || total.numeric.unconfirmed !== 'none') return null;
+  return Math.min(view.shortage, total.numeric.value);
+}
+
 export function requestSummaryOf(ledger: Ledger, supply: Supply, key: GroupKey): RequestSummary {
   const requests = Object.values(supply.requests).filter((r) => sameProject(r.project, key.project) && r.item === key.item && r.unit === key.unit);
   const open = requests.filter((r) => r.cancelled === null);
@@ -251,7 +270,7 @@ export function requestSummaryOf(ledger: Ledger, supply: Supply, key: GroupKey):
   const arrived = sumScalars(requests.map((r) => requestProgressOf(masters, r).arrived), step);
   const goodApplied = sumScalars(requests.map((r) => requestProgressOf(masters, r).good), step);
 
-  const receiptIds = new Set(requests.flatMap((r) => r.arrivals.map((a) => a.receiptLotId)));
+  const receiptIds = new Set(requests.flatMap(allocatedReceiptIds));
   const overAllocated: RequestSummary['overAllocated'] = [];
   for (const id of receiptIds) {
     const received = receivedOf(supply, id);
@@ -275,10 +294,13 @@ export function requestSummaryOf(ledger: Ledger, supply: Supply, key: GroupKey):
   for (const id of receiptIds) {
     if (isStaleRevision(ledger, supply, id)) predatedRevisions.push({ receiptLotId: id, eventId: supply.receipts[id]!.eventId });
   }
-  const provisionalReceipts = [...receiptIds].filter((id) => allocatedToReceipt(supply, masters, id) > 0 && receiptStatusOf(ledger, supply, id) === 'provisional');
-  const held = effectiveShortage === null || overAllocated.length > 0 || tentative || predatedArrivals.length > 0 || predatedRevisions.length > 0;
+  const provisionalReceipts = [...receiptIds].filter((id) => receiptStatusOf(ledger, supply, id) === 'provisional');
+  const productionCover = productionCoverOf(ledger, view, step);
+  const uncovered = effectiveShortage === null || productionCover === null ? null : subtractScalar(effectiveShortage, productionCover, step);
+  const held = uncovered === null || overAllocated.length > 0 || tentative || predatedArrivals.length > 0 || predatedRevisions.length > 0;
   return {
     effectiveShortage,
+    productionCover,
     ordered,
     outstanding,
     arrived,
@@ -287,8 +309,8 @@ export function requestSummaryOf(ledger: Ledger, supply: Supply, key: GroupKey):
     predatedRevisions,
     provisionalReceipts,
     tentative,
-    toOrder: held ? null : Math.max(0, subtractScalar(effectiveShortage, outstanding, step)),
-    possiblyUnneeded: held ? null : outstanding > effectiveShortage ? open.filter((r) => outstandingOf(r) > 0).map((r) => r.id) : [],
+    toOrder: held ? null : Math.max(0, subtractScalar(uncovered, outstanding, step)),
+    possiblyUnneeded: held ? null : outstanding > uncovered ? open.filter((r) => outstandingOf(r) > 0).map((r) => r.id) : [],
     overAllocated,
   };
 }
@@ -329,10 +351,11 @@ export function requireQuantityTotals(ledger: Ledger, supply: Supply): void {
     }
   }
   const voided = new Set(ledger.history.flatMap((e) => (e.kind === 'void' ? [e.targetEventId] : [])));
+  const corrections = materialCorrections(ledger);
   for (const e of ledger.history) {
     if (e.kind === 'use' && !voided.has(e.eventId)) {
       const lot = ledger.lots[e.lotId];
-      if (lot) put(scopeOf('used', lot.project), '使用実績', lot.item, lot.unit, e.value);
+      if (lot) put(scopeOf('used', lot.project), '使用実績', lot.item, lot.unit, corrections.get(e.eventId)?.value ?? e.value);
     }
     const tally = productionTallyOf(ledger, e, (id) => voided.has(id));
     if (tally) for (const kind of tally.kinds) put(scopeOf(`${kind}\u0000${tally.process}`, tally.lot.project), `工程${tally.process}の${tallyLabel[kind]}`, tally.lot.item, tally.lot.unit, tally.value);
@@ -369,7 +392,7 @@ export type DateStatus = { noReply: boolean; overdue: boolean; lateForNeed: bool
 // 日付は YYYY-MM-DD なので、文字列の順が日付の順と同じ。
 export function dateStatusOf(supply: Supply, masters: Masters, requestId: string, asOf: DateText): DateStatus {
   checkDate(asOf, '判定日');
-  const r = supply.requests[requestId];
+  const r = own(supply.requests, requestId);
   if (!r) throw new Error(`依頼 ${requestId} がない`);
   const outstanding = (requestProgressOf(masters, r).outstanding ?? 0) > 0;
   if (!outstanding) return { noReply: false, overdue: false, lateForNeed: false };

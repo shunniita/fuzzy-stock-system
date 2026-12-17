@@ -13,16 +13,47 @@ async function start(page: Page): Promise<void> {
   await usePractice(page);
 }
 
-async function put(page: Page, item: string, value: string): Promise<void> {
+async function put(page: Page, item: string, value: string, location = 'S1'): Promise<void> {
   await goTo(page, 'stock');
   await page.locator('#list').getByRole('button', { name: '入れる', exact: true }).click();
   await form(page).locator('select[name=item]').selectOption(item);
-  await form(page).locator('select[name=location]').selectOption('S1');
+  await form(page).locator('select[name=location]').selectOption(location);
   await form(page).locator('[name=basis]').selectOption('counted');
   await form(page).locator('[name=value]').fill(value);
   await form(page).getByRole('button', { name: '記録する', exact: true }).click();
   await expect(page.locator('#input > [role=status]')).toContainText('記録した');
 }
+
+test('簡単操作モード: 別の棚を閲覧しても確定ボタンの対象と実際に使用した棚が一致する', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await start(page);
+  await put(page, 'P', '8', 'S1');
+  await put(page, 'P', '5', 'S2');
+  const list = page.locator('#list');
+  await list.getByRole('button', { name: 'L-0001', exact: true }).click();
+  await page.locator('#detail').getByRole('button', { name: '使用', exact: true }).click();
+  await form(page).locator('[name=basis]').selectOption('counted');
+  await form(page).locator('[name=value]').fill('2');
+  await form(page).locator('[name=usedFor]').fill('架空の組立');
+  const time = form(page).locator('[name=occurredAt]');
+  await time.evaluate((input: HTMLInputElement) => { input.stepUp(); });
+  await time.dispatchEvent('change');
+  await list.locator('[name=f-location]').selectOption('S2');
+  await list.getByRole('button', { name: 'L-0002', exact: true }).click();
+  await expect(page.locator('#detail')).toContainText('棚S2');
+  const submit = form(page).getByRole('button', { name: '記録する', exact: true });
+  await submit.scrollIntoViewIfNeeded();
+  const target = form(page).locator('[data-submit-target]');
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect(target).toContainText(/使用.*架空部品P.*棚S1.*L-0001/);
+  await submit.click();
+  await expect(page.locator('#input > [role=status]')).toContainText('記録した');
+  await page.reload();
+  await waitForApp(page);
+  const { lots } = (await snapshotOf(page)).ledger;
+  expect(lots['L-0001']?.quantity).toMatchObject({ numeric: { value: 6 } });
+  expect(lots['L-0002']?.quantity).toMatchObject({ numeric: { value: 5 } });
+});
 
 test('簡単操作モード: 初めて開くと簡単操作モードで、二段選択とセット・不足・依頼・製造を出さない', async ({ page }) => {
   await start(page);
@@ -169,6 +200,49 @@ test('p2-box-opening: 簡単操作モードで箱を開け、数えた本数で�
   await form(page).getByRole('button', { name: '記録する', exact: true }).click();
   await expect(page.locator('#input > [role=status]')).toContainText('記録した');
   await expect(page.locator('#page-stock #consumables article[data-stock="S"]')).toContainText('開封済み・バラの数量（本）：L-0002 記録上の数999本');
+});
+
+test('在庫一覧: 数が0になった保管単位は畳み、印で出せる', async ({ page }) => {
+  await start(page);
+  await put(page, 'P', '1');
+  await put(page, 'Q', '5');
+  const list = page.locator('#list');
+  await list.locator('tr[data-lot="L-0001"]').getByRole('button', { name: 'L-0001', exact: true }).click();
+  await page.locator('#detail').getByRole('button', { name: '使用', exact: true }).click();
+  await form(page).locator('[name=basis]').selectOption('counted');
+  await form(page).locator('[name=value]').fill('1');
+  await form(page).locator('[name=usedFor]').fill('架空の作業');
+  await form(page).getByRole('button', { name: '記録する', exact: true }).click();
+  if (await form(page).locator('[name=inclusion]').isVisible()) { await form(page).locator('[name=inclusion]').selectOption('notIncluded'); await form(page).getByRole('button', { name: '記録する', exact: true }).click(); }
+  await expect(page.locator('#input > [role=status]')).toContainText('記録した');
+  await page.reload(); await waitForApp(page);
+  await expect(list.locator('tr[data-lot="L-0001"]')).toHaveCount(0);
+  await expect(list.locator('tr[data-lot="L-0002"]')).toHaveCount(1);
+  await list.getByLabel('数が0の保管単位も表示（1件）').check();
+  await expect(list.locator('tr[data-lot="L-0001"]')).toHaveCount(1);
+  expect(Object.keys((await snapshotOf(page)).ledger.lots).sort()).toEqual(['L-0001', 'L-0002']);
+});
+
+test('在庫一覧: 表示の数（中身未確認）から使って0になった物は、数が0と分かっていないので畳まない', async ({ page }) => {
+  await start(page);
+  await page.locator('#list').getByRole('button', { name: '入れる', exact: true }).click();
+  await form(page).locator('select[name=item]').selectOption('P');
+  await form(page).locator('select[name=location]').selectOption('S1');
+  await form(page).locator('[name=basis]').selectOption('label');
+  await form(page).locator('[name=value]').fill('3');
+  await form(page).getByRole('button', { name: '記録する', exact: true }).click();
+  await expect(page.locator('#input > [role=status]')).toContainText('記録した');
+  const list = page.locator('#list');
+  await list.locator('tr[data-lot="L-0001"]').getByRole('button', { name: 'L-0001', exact: true }).click();
+  await page.locator('#detail').getByRole('button', { name: '使用', exact: true }).click();
+  await form(page).locator('[name=basis]').selectOption('counted');
+  await form(page).locator('[name=value]').fill('3');
+  await form(page).locator('[name=usedFor]').fill('架空の作業');
+  await form(page).getByRole('button', { name: '記録する', exact: true }).click();
+  await expect(page.locator('#input > [role=status]')).toContainText('記録した');
+  await page.reload(); await waitForApp(page);
+  await expect(list.locator('tr[data-lot="L-0001"]')).toContainText('中身未確認');
+  await expect(list.getByLabel(/数が0の保管単位も表示/)).toHaveCount(0);
 });
 
 for (const width of [1366, 390]) test(`入れる: ${width}pxでキーボードだけで記録し、横にはみ出さない`, async ({ page }) => {

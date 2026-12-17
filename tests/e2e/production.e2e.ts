@@ -71,6 +71,66 @@ test('FH-B01・AT-48: SCN-01を最初から操作し、誤使用の訂正後にP
   await verifyScenarioViews(page, { id: 'PA', project: 'A-001', current: 70, lastCount: 100 });
 });
 
+test('自作品は製作中から手配対象を減らし、引渡し後に使用可能になる', async ({ page }) => {
+  await startEmpty(page);
+  await recorded(page, 'needRegister', { project: 'A-001', item: 'R', unit: '台', basis: 'counted', value: '2', dueDate: '', source: '架空', revision: '初版' }, '07:00');
+  await recorded(page, 'start', { process: 'R組立', newId: 'R1', item: 'R', project: 'A-001', location: 'T', basis: 'counted', value: '2' }, '09:00');
+  const panel = page.locator('#supply');
+  await goTo(page, 'supply');
+  await expect(panel).toContainText('不足 2台');
+  await expect(panel).toContainText('使用可能 0台');
+  await expect(panel).toContainText('自作で賄う見込み 2台');
+  await expect(panel).toContainText('手配対象数 0台');
+  await goTo(page, 'stock');
+  await recorded(page, 'finish', { lot: 'R1', childId: 'R2', basis: 'counted', value: '2' }, '10:00');
+  await recorded(page, 'inspect', { lot: 'R2', childId: 'R3', basis: 'counted', value: '2' }, '10:30');
+  await recorded(page, 'toNext', { lot: 'R3', childId: 'R4', basis: 'counted', value: '1', location: 'N' }, '11:00');
+  await page.reload();
+  await goTo(page, 'supply');
+  await expect(panel).toContainText('不足 1台');
+  await expect(panel).toContainText('使用可能 1台');
+  await expect(panel).toContainText('自作で賄う見込み 1台');
+  await expect(panel).toContainText('手配対象数 0台');
+});
+
+test('着手材料の使用数を訂正し、残数と不足と履歴が再読込後も一致する', async ({ page }) => {
+  await startEmpty(page);
+  await recorded(page, 'needRegister', { project: 'A-001', item: 'P', unit: '個', basis: 'counted', value: '30', dueDate: '', source: '架空', revision: '初版' }, '07:00');
+  await recorded(page, 'receive', lot('P1', 'P', 'T', 'counted', '20', { unit: '個' }), '08:00');
+  await recorded(page, 'start', { process: 'R組立', newId: 'R1', item: 'R', project: 'A-001', location: 'T', basis: 'counted', value: '5', m1lot: 'P1', m1basis: 'counted', m1value: '15' }, '09:00');
+  const form = page.getByRole('form', { name: '操作の入力' });
+  await selectOperation(form.locator('[name=op]'), 'recount');
+  await form.locator('[name=lot]').selectOption('P1');
+  const target = form.locator('[name=materialUse] option').filter({ hasText: 'R1' });
+  await expect(target).toHaveCount(1);
+  const materialUse = (await target.getAttribute('value'))!;
+  await form.locator('[name=materialUse]').selectOption(materialUse);
+  await expect(form.locator('[name=receiptEffect]')).toHaveValue('keep');
+  await expect(form.locator('[name=receiptEffect]')).toBeDisabled();
+  await recorded(page, 'recount', { lot: 'P1', value: '15', materialUse, materialBasis: 'counted', materialValue: '5', materialReason: '転記誤り' }, '10:00');
+  await page.reload();
+  await expect(cell(page, 'P1', '記録上の数と根拠')).toHaveText('15個・数えた');
+  await goTo(page, 'supply');
+  await expect(page.locator('#supply')).not.toContainText('実際に受け取った数の訂正');
+  await expect(page.locator('#supply')).toContainText('使用済み 5個');
+  await expect(page.locator('#supply')).toContainText('手配対象数 10個');
+  await goTo(page, 'issues');
+  await expect(history(page)).toContainText(/材料使用数の訂正.*15個.*5個.*転記誤り/);
+});
+
+test('着手材料の数え直しでは使用履歴が残ることを対象の選択時に伝える', async ({ page }) => {
+  await startEmpty(page);
+  for (const id of ['P1', 'P2']) await recorded(page, 'register', lot(id, 'P', 'T', 'counted', '20'), '08:00');
+  await recorded(page, 'start', { process: 'R組立', newId: 'R1', item: 'R', project: 'A-001', location: 'T', basis: 'counted', value: '5', m1lot: 'P1', m1basis: 'counted', m1value: '15' }, '09:00');
+  const form = page.getByRole('form', { name: '操作の入力' });
+  await selectOperation(form.locator('[name=op]'), { label: '数えて確認・訂正' });
+  const note = form.getByText('材料の使用数は変わりません', { exact: false });
+  await form.locator('[name=lot]').selectOption('P1');
+  await expect(note).toBeVisible();
+  await form.locator('[name=lot]').selectOption('P2');
+  await expect(note).toBeHidden();
+});
+
 test('AT-14: 30台に作業の開始し10台完了、5台を次工程へ渡すと、工程内20・完成（渡す前）5・引渡済み5で、材料を再消費しない', async ({ page }) => {
   await startEmpty(page);
   await recorded(page, 'register', lot('P1', 'P', 'T', 'counted', '100'), '08:00');
@@ -105,7 +165,7 @@ test('QTY-07・MFG-01b: 同じ品目・工程に単位の違う作業の開始�
   await expect(production(page)).toContainText('工程R組立・品目S（箱）・案件・用途A-001：工程内 記録上の数2箱（作業中 2箱・数えた');
   await goTo(page, 'issues');
   await expect(history(page).locator('li')).toHaveCount(2);
-  await expect(page.getByRole('form', { name: '操作の入力' }).locator('[name=newId]')).toHaveValue('');
+  await expect(page.getByRole('form', { name: '操作の入力' }).locator('[name=newId]')).toHaveValue('L-0001');
 });
 
 test('MFG-03a・UI-05a: 材料の保管単位を選ばずに根拠や数量だけ入れた行は、記録せず入力を残す', async ({ page }) => {

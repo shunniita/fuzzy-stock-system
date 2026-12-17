@@ -51,6 +51,25 @@ test('四入口と材料側の元の資料を物品詳細で参照し、閲覧�
   expect(await storageBytes(page)).toEqual(bytes);
 });
 
+test('割り当てを0に戻した依頼は再読込後も履歴だけを残し、他の依頼の過剰割り当てで納期を隠さない', async ({ page }) => {
+  await startEmpty(page);
+  await recorded(page, 'requestRecord', request, '07:00');
+  await recorded(page, 'requestRecord', { ...request, vendor: '架空第二依頼先' }, '07:10');
+  await recorded(page, 'receive', { ...lot('in', 'P', 'S1', 'counted', '4'), r1request: 'op1', r1arrived: '1', r1good: '1', r2request: 'op2', r2arrived: '3', r2good: '0' }, '08:00');
+  await recorded(page, 'arrivalRevise', { arrival: 'op1/op3-a1', arrived: '0', good: '0' }, '09:00');
+  await recorded(page, 'receiptRevise', { receipt: 'in', received: '2', reason: '架空の訂正' }, '09:10');
+  await page.reload();
+  await goTo(page, 'supply');
+  const supply = page.locator('#supply');
+  await expect(supply).toContainText(/依頼 op1：[^\n]*未着10個・納期：納期未回答/);
+  await expect(supply).toContainText(/依頼 op2：[^\n]*未着7個・納期：確認待ち/);
+  const panel = await detail(page, 'in');
+  const first = panel.getByRole('article', { name: '依頼op1', exact: true });
+  await expect(first).toContainText('到着1→0・良品1→0');
+  await expect(first).toContainText('到着0個・良品0個（過去の対応だけが残っている）');
+  await expect(panel.getByRole('article', { name: '依頼op2', exact: true })).not.toContainText('過去の対応だけ');
+});
+
 test('複数依頼と訂正・取消を示し、同じ依頼の別受け取りや未割り当ての依頼を混ぜない', async ({ page }) => {
   await startEmpty(page);
   await recorded(page, 'requestRecord', request, '07:00');

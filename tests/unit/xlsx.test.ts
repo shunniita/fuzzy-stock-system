@@ -36,6 +36,12 @@ function filesOf(book: XLSX.WorkBook): Record<string, Uint8Array> {
 
 const sheet = (name: string, header: string[], rows: string[][]): Sheet => ({ name, columns: header.map(h => ({ header: h, width: 12 })), rows });
 
+test('XMLでエスケープされる制御文字が多くても全ての文字を読み戻せる', () => {
+  const text = '\x00\x0b\x1f'.repeat(2000);
+  const book = read(xlsxOf([sheet('試験', ['値'], [[text]])]));
+  expect(textsOf(book, '試験')[1]).toEqual([text]);
+});
+
 const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const tricky = ['0012', '000000000000000000000001', '=1+1', '+1', '-1', '@A', '=HYPERLINK("http://example.invalid","x")', '不明', '日本語', '１２３（全角）', 'a\u0001b\u0008c', '_x0041_', '_x005F_x0041_', ' 先頭の空白', '末尾の空白 ', 'a&b<c>"d\'e', '改\n行', 'タブ\tあり'];

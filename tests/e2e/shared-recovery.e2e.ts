@@ -11,9 +11,8 @@ async function enable(page: Page): Promise<void> {
   await goTo(page, 'stock');
 }
 
-test('FH-SCR-RACE: 遅延したAの再照会は、その後選んだBの元入力を消さない', async ({ page }) => {
-  await startEmpty(page); await enable(page);
-  const raws = await page.evaluate(async () => {
+async function capturePair(page: Page) {
+  return page.evaluate(async () => {
     const a = '/dist/ui/shared-authority.js', r = '/dist/ui/shared-recovery.js';
     const { SharedAuthority }: typeof import('../../src/ui/shared-authority.ts') = await import(a);
     const { captureShared }: typeof import('../../src/ui/shared-recovery.ts') = await import(r);
@@ -26,6 +25,112 @@ test('FH-SCR-RACE: 遅延したAの再照会は、その後選んだBの元入�
     for (const raw of raws) await captureShared(repo, raw);
     return raws;
   });
+}
+
+test('共有退避の取下げ後は古い画面で照合結果を確定できない', async ({ page }) => {
+  await startEmpty(page); await enable(page); await capturePair(page);
+  const outcome = await page.evaluate(async () => {
+    const r = '/dist/ui/shared-recovery.js', b = '/dist/ui/browser-repository.js', s = '/dist/ui/storage.js', f = '/dist/ui/conflictrecord.js';
+    const repo: typeof import('../../src/ui/browser-repository.ts') = await import(b);
+    const core: typeof import('../../src/ui/storage.ts') = await import(s);
+    const recovery: typeof import('../../src/ui/shared-recovery.ts') = await import(r);
+    const codec: typeof import('../../src/ui/conflictrecord.ts') = await import(f);
+    const loaded = await repo.load(localStorage);
+    const row = (await recovery.recoveryRows(repo.repository()))[0];
+    if (loaded.kind !== 'ok' || row?.kind !== 'valid' || !row.draft) throw new Error('退避がない');
+    const snapshot = loaded.snapshot, at = '2026-10-26T12:00:00+09:00';
+    const review = codec.parseConflictReview({ eventId: core.nextOpIdOf(snapshot), reviewId: row.draft.reviewId, draft: row.draft, resolution: { outcome: 'dismiss', reason: '架空確認', actor: 'A', at } });
+    const op = { opId: review.eventId, opLabel: codec.reviewOpLabel, fingerprint: await codec.conflictReviewFingerprint(review), values: codec.reviewPendingValues(review), actor: 'A', startedAt: at, savingSince: at };
+    await recovery.withdrawShared(repo.repository(), snapshot, row, true, 'B', at, row.entry.generation);
+    const before = await repo.repository().inspectRaw();
+    const result = await repo.commit(localStorage, snapshot, op, [{ ...snapshot, conflictReviews: [review], targets: ['競合照合' + review.reviewId] }]);
+    return { kind: result.kind, unchanged: JSON.stringify(before) === JSON.stringify(await repo.repository().inspectRaw()) };
+  });
+  expect(outcome).toEqual({ kind: 'failed', unchanged: true });
+});
+
+test('共有復元直後に旧世代の原文を参照でき、再起動時にも入力を妨げない', async ({ page }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'BroadcastChannel'); });
+  await startEmpty(page); await enable(page);
+  const raws = await capturePair(page);
+  const backup = await downloadVia(page, backupButton);
+  await pickFile(page, backup.path);
+  await page.getByRole('button', { name: '復元する', exact: true }).click();
+  await expect(page.locator('#management-feedback')).toContainText('復元した');
+  const panel = page.locator('#shared-recovery');
+  await expect(panel).toContainText('現在と異なる世代。参照用');
+  await expect(panel.locator('button', { hasText: 'この元入力を照合する' })).toHaveCount(0);
+  await page.evaluate(raw => sessionStorage.setItem('fuzzy-stock/conflict-draft', raw), raws[0]!);
+  await page.reload(); await waitForApp(page);
+  await expect(panel).toContainText('race-a');
+  await expect.poll(() => draftOf(page)).toBeNull();
+  await recorded(page, 'register', lot('new-p', 'P', 'S1', 'counted', '3'));
+});
+
+test('空台帳へ切替後は旧世代の退避を保ったまま初代担当者を登録できる', async ({ page }) => {
+  await startEmpty(page); await enable(page);
+  const raws = await capturePair(page);
+  await goTo(page, 'management');
+  await page.locator('#reset-empty').click();
+  await page.getByRole('button', { name: '初期化する', exact: true }).click();
+  await expect(page.locator('#actor')).toHaveValue('');
+  await page.evaluate(raw => sessionStorage.setItem('fuzzy-stock/conflict-draft', raw), raws[0]!);
+  await page.reload(); await waitForApp(page);
+  await recorded(page, 'masterActor', { name: '架空担当C' });
+  await expect(page.locator('#actor')).toHaveValue('架空担当C');
+  await expect(page.locator('#shared-recovery')).toContainText('race-a');
+});
+
+for (const reboot of [false, true]) {
+  test(`共有台帳の読込不能から明示初期化し回収設定を維持する（再起動=${reboot}）`, async ({ page }) => {
+    await startEmpty(page); await enable(page);
+    // 同じ台帳内容で世代だけが変わっても、古い画面での通常保存は止まる。
+    await page.evaluate(async () => {
+      const b = '/dist/ui/browser-repository.js';
+      const repo: typeof import('../../src/ui/browser-repository.ts') = await import(b);
+      const loaded = await repo.load(localStorage);
+      if (loaded.kind !== 'ok') throw new Error('台帳がない');
+      await repo.replace(localStorage, loaded.snapshot, loaded.snapshot);
+      window.dispatchEvent(new Event('focus'));
+    });
+    await expect(page.locator('#save')).toContainText('別の画面で記録が保存された');
+    await page.evaluate(async () => {
+      const b = '/dist/ui/browser-repository.js';
+      const repo: typeof import('../../src/ui/browser-repository.ts') = await import(b);
+      await repo.repository().transact((state, store) => {
+        if (state === null) throw new Error('共有台帳がない');
+        store.setItem('fuzzy-stock/head', '破損');
+        return { state, value: undefined };
+      });
+      window.dispatchEvent(new Event('focus'));
+    });
+    if (reboot) await page.reload();
+    await page.getByRole('button', { name: '保存された記録を消して初期化する', exact: true }).click();
+    await page.getByRole('button', { name: '初期化する', exact: true }).click();
+    await expect(page.locator('#shared-status')).toHaveText('タブ終了後の入力回収：有効');
+    await expect(page.locator('#shared-enable')).toHaveJSProperty('hidden', true);
+    await recorded(page, 'masterActor', { name: '架空復旧担当' });
+    await expect(page.locator('#actor')).toHaveValue('架空復旧担当');
+  });
+}
+
+test('旧版側に変更があれば共有初期化の前に原資料の照合を案内する', async ({ page }) => {
+  await startEmpty(page); await enable(page);
+  const reason = await page.evaluate(async () => {
+    const b = '/dist/ui/browser-repository.js';
+    const repo: typeof import('../../src/ui/browser-repository.ts') = await import(b);
+    const loaded = await repo.load(localStorage);
+    if (loaded.kind !== 'ok') throw new Error('台帳がない');
+    localStorage.setItem('fuzzy-stock/pending', '変更');
+    try { await repo.confirmedUnreadableReset(localStorage, loaded.snapshot); return ''; }
+    catch (e) { return String(e); }
+  });
+  expect(reason).toContain('旧版の記録が変わっている');
+});
+
+test('FH-SCR-RACE: 遅延したAの再照会は、その後選んだBの元入力を消さない', async ({ page }) => {
+  await startEmpty(page); await enable(page);
+  const raws = await capturePair(page);
   await page.reload(); await waitForApp(page);
   const a = page.locator('#shared-recovery details').filter({ hasText: 'race-a' });
   await a.locator('summary').click(); await a.getByRole('button', { name: 'この元入力を照合する' }).click();

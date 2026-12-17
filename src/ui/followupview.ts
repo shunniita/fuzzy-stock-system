@@ -44,6 +44,7 @@ export function followupRowsOf(ledger: Ledger, supply: Supply, asOf: DateText): 
     if (summary.toOrder !== null && summary.toOrder > 0) flags.push('未手配');
     if (summary.outstanding > 0) flags.push('依頼済み');
     if (view.judgement.kind === 'undecidable') undecided.push(judgementText(view.judgement));
+    if (summary.productionCover === null) undecided.push('手配対象数は保留：自作分の数量確認が必要');
     if (summary.effectiveShortage === null) undecided.push('手配対象数は判定不能：不足が不明（0ではない）');
     for (const o of summary.overAllocated) undecided.push(`過剰割り当て：保管単位${o.receiptLotId}、実際に受け取った数${o.received}に対して割り当て${o.allocated}`);
     for (const p of summary.predatedArrivals) undecided.push(`割り当ての日時が受け取りより前：依頼${p.requestId}の割り当て${p.arrivalId}（保管単位${p.receiptLotId}）`);

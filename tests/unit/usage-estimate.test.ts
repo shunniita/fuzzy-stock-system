@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { correctOccurredAt, practiceLedger, merge, recount, register, resolveIssue, type Ledger, type Meta } from '../../src/domain/ledger.ts';
+import { assemblyOf, correctMaterialUse, correctOccurredAt, practiceLedger, merge, recount, register, resolveIssue, type Ledger, type Meta } from '../../src/domain/ledger.ts';
 import { emptySupply, type Supply, type SupplyEvent } from '../../src/domain/supply.ts';
 import type { ItemMaster } from '../../src/domain/masters.ts';
 import { saveReceiptTemplate, type ReceiptTemplate } from '../../src/domain/receipt-template.ts';
@@ -42,6 +42,15 @@ const quantityOf = (state: State, id: string) => {
   const q = state.ledger.lots[id]!.quantity;
   return q.kind === 'known' ? q.numeric.value : null;
 };
+
+test('推計による使用を訂正しても元の算出・確定数は保存される', () => {
+  const result = startWithEstimate(prepared(), meta('op1'), input([{ decision: 'use', uses: [use('A-1', 82)] }, { decision: 'exclude', uses: [] }]));
+  const fixed = correctMaterialUse(result.ledger, meta('fix', '2026-10-25T10:00:00+09:00'), 'A-1', 120,
+    { useId: 'op1-u1', value: 80, basis: 'counted', text: '再確認' });
+  const saved = parse(serialize(initial(fixed, result.supply)));
+  expect(saved.supply).toEqual(result.supply);
+  expect(assemblyOf(saved.ledger, { item: 'A', unit: '個', project }).assembled).toBe(80);
+});
 
 describe('使用候補の算出', () => {
   test('1台4本×20台は80本、組立品の行は展開しない', () => {

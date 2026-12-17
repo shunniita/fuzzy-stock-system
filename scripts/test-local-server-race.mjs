@@ -44,7 +44,7 @@ try {
       }
       if (socket && output.includes('FS_POLL_WINDOW') && !sent) {
         sent = true;
-        socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n');
+        socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
       }
     });
   });

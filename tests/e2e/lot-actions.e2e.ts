@@ -46,6 +46,12 @@ test('操作切替: 取消・同じ対象・閲覧移動で固定対象と日時
   await page.locator('#detail').getByRole('button', { name: opLabels.move, exact: true }).click();
   for (const destination of ['supply', 'issues', 'masters', 'management', 'stock'] as const) await goTo(page, destination);
   await openLot(page, 'keep-q');
+  const destination = form.locator('[data-submit-target]:has(+ button[type=submit])');
+  await expect(destination).toBeVisible();
+  await expect(destination).toContainText('keep-p');
+  await expect(destination).toContainText('架空部品P');
+  await expect(destination).toContainText('棚S1');
+  await expect(destination).not.toContainText('keep-q');
   page.once('dialog', dialog => dialog.dismiss());
   await page.locator('#detail').getByRole('button', { name: opLabels.move, exact: true }).click();
   expect(await form.evaluate((node, old) => node === old, original)).toBe(true);
@@ -57,6 +63,8 @@ test('操作切替: 取消・同じ対象・閲覧移動で固定対象と日時
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#detail').getByRole('button', { name: opLabels.move, exact: true }).click();
   await expect(form.locator('[name=lot]')).toHaveValue('keep-q');
+  await expect(destination).toContainText('keep-q');
+  await expect(destination).not.toContainText('keep-p');
   await expect(form.locator('[name=location]')).toHaveValue('');
   await original?.dispose();
 });

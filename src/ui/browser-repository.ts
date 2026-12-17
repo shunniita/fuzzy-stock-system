@@ -1,5 +1,6 @@
 import * as core from './storage.ts';
 import { SharedAuthority, type SharedState } from './shared-authority.ts';
+import { identityKey } from './shared-archive.ts';
 import { completeReviews, prepareCompletion } from './shared-recovery.ts';
 import { isReviewOperation, type ConflictReview } from './conflictrecord.ts';
 import { replaceWithReceipt, inquireReplacement as inquireReplacementIn } from './shared-backup.ts';
@@ -25,13 +26,18 @@ async function run<T>(action: (store: core.StoreLike) => T, expected: readonly (
   const completions = await prepareCompletion(repository(), review);
   return repository().transact((state, store) => {
     for (const generation of generations) requireGeneration(state, generation);
+    // 退避の取下げは台帳の版を進めない。保存と同じトランザクションで元入力も照合する。
+    if (state !== null && review !== undefined && (completions.length === 0 ||
+      completions.some(c => state.archive[identityKey(c.terminal)] !== c.encoded))) {
+      throw new Error('照合する元入力が取り下げられたか、共有退避が変わりました。再読込してください');
+    }
     const value = bind(action(store), state?.generation ?? null);
     completeReviews(state, store, completions);
     return { state, value };
   });
 }
 export async function load(_store: core.StoreLike): Promise<core.LoadResult> {
-  try { return await run(store => core.load(store)); }
+  try { return await run(store => core.loadForStartup(store)); }
   catch (error) { return { kind: 'unreadable', reason: error instanceof Error ? error.message : String(error) }; }
 }
 export async function commit(_store: core.StoreLike, current: core.Snapshot, op: Parameters<typeof core.commit>[2], units: core.UnitState[]): Promise<core.CommitResult> {

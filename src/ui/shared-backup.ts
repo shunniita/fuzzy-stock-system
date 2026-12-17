@@ -23,7 +23,7 @@ export async function validateRecovery(recovery: RecoveryData): Promise<void> {
   requireReceipts(recovery.receipts);
 }
 export function mergeRecovery(state: SharedState, recovery: RecoveryData): void {
-  const receipts = { ...state.receipts };
+  const receipts: Record<string, string> = Object.assign(Object.create(null), state.receipts);
   for (const [key, value] of Object.entries(recovery.receipts)) {
     if (receipts[key] !== undefined && canonical(parseReceipt(receipts[key])) !== canonical(parseReceipt(value))) throw new Error('同じ要求IDに異なる処置記録がある');
     receipts[key] = value;
@@ -80,6 +80,7 @@ export async function replaceWithReceipt(authority: SharedAuthority, current: co
       return { state, value: { snapshot, generation: null } };
     });
   }
+  if (JSON.stringify(raw.legacy) !== JSON.stringify(before.legacy)) throw new Error('旧版の記録が変わっている。両方の原資料を控え、照合してください');
   const prior = before.receipts[requestId];
   if (prior !== undefined) {
     const known = await inquireReplacement(authority, current, next, expectedGeneration, unreadable, recovery, requestId);

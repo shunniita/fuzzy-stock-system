@@ -31,6 +31,8 @@ test('p3-defect-removal 2.1・6.1: 簡単操作モードでも、使った保管
   await goTo(page, 'management');
   await page.getByLabel('操作モード').selectOption('simple');
   await goTo(page, 'stock');
+  // 使い切った保管単位は簡単操作モードの一覧で畳まれる（ADR-082）。
+  await page.locator('#list').getByLabel('数が0の保管単位も表示（1件）').check();
   await page.locator('#list tr[data-lot="L1"]').getByRole('button', { name: 'L1', exact: true }).click();
   const detail = page.locator('#detail');
   await detail.getByText('その他の操作', { exact: true }).click();
