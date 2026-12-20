@@ -85,6 +85,13 @@ export function validateScalar(value: number, step: Step): number {
   return checked;
 }
 
+export function divideScalar(amount: number, perUnit: number, step: Step) {
+  const total = ticksFromNumber(validateScalar(amount, step));
+  const divisor = ticksFromNumber(validateScalar(perUnit, step));
+  if (!divisor) throw new Error('1台当たりの数は正の値で入力してください');
+  return { count: Number(total / divisor), remainder: numberFromTicks(total % divisor) };
+}
+
 export function addScalar(a: number, b: number, step: Step): number {
   const left = checkedTicks(ticksFromNumber(a), step);
   const right = checkedTicks(ticksFromNumber(b), step);

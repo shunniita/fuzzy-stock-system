@@ -275,6 +275,14 @@ export function materialsOf(ledger: Ledger, lot: Lot): LedgerEvent[] | null {
   return found.length > 0 || [...seen].some((id) => ledger.history.some((e) => e.kind === 'start' && e.lotId === id)) ? [...new Set(found)] : null;
 }
 
+export function handoverText(ledger: Ledger, event: LedgerEvent): string {
+  if (event.kind !== 'handover') return '';
+  const lot = ledger.lots[event.lotId];
+  const amount = valueText(event.basis, event.value, lot?.unit ?? '');
+  const item = lot ? itemWithRef(ledger.masters, lot.item) + '　' : '';
+  return `${item}保管単位${event.lotId}　${amount}　引渡し先 ${event.counterpart}`;
+}
+
 function valueText(basis: Basis, value: number | null, unit: string): string {
   return value === null ? '数が不明' : `${value}${unit}（${basisLabel[basis]}）`;
 }

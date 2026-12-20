@@ -1,4 +1,6 @@
-# fuzzy-stock-system v1.7.0
+# fuzzy-stock-system v2.0.0-alpha.1（プレリリース）
+
+> **プレリリース版について**：これは v2.0 向けの先行試用版です。安定版は [v1.7.0](https://github.com/shunniita/fuzzy-stock-system/releases/latest) をご利用ください。既存の記録で試す前に、必ず復元用バックアップを別名で保管してください（保存形式の版は v1.7.0 から変更していません）。同梱のマニュアル本文は v1.7.0 ベースのままですので、供給試算などの先行機能はリリースの変更履歴をご確認ください。
 
 手元にある物の数と、その数を確かめた根拠を記録するソフトです。Windows、Windows PowerShell、およびJavaScriptが有効なブラウザー（動作確認済みはMicrosoft Edge）で動作します。Node.jsや開発用ツールの導入は不要です。
 

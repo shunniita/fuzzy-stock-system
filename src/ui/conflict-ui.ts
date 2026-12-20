@@ -1,5 +1,7 @@
 import { parseConflictDraft, reviewLimits, type ConflictDraft, type ConflictEvidence, type ConflictField, type ConflictOrigin, type ConflictReview } from './conflictrecord.ts';
 import { targetLabel } from './format.ts';
+import { own } from '../domain/masters.ts';
+import type { Supply } from '../domain/supply.ts';
 
 // 更新競合の元入力の捕捉と、未解消・確定済みの表示を決める。DOM・保存先には触れない（保存は呼出側が行う）。
 // 入力原文は文字列のまま渡し、HTMLとして解釈する表示部品を作らない。表示側はtextContentで描く。
@@ -53,7 +55,25 @@ export type PanelState =
   | { kind: 'saveFailed'; draft: ConflictDraft; reason: string }
   | { kind: 'unreadable'; raw: string | null; reason: string }
   | { kind: 'resolved'; review: ConflictReview };
-export type LatestRecord = { revision: number; lastWriter: string; recordedAt: string | null; summary: string };
+export type LatestRecord = { revision: number; lastWriter: string; recordedAt: string | null; summary: string; requestNotes?: readonly string[] };
+
+// 退避した固定欄はtext、通常の選択欄はselect。元入力は変えず、現台帳の同じIDだけを照合する。
+export function cancelledRequestLines(state: PanelState, supply: Supply): string[] {
+  if (state.kind !== 'unresolved') return [];
+  const {opKey, fields} = state.draft;
+  const name = opKey === 'receive' ? /^r[1-3]request$/ : opKey === 'allocate' ? /^request$/ : null;
+  if (!name) return [];
+  const ids = new Set<string>();
+  for (const field of fields) {
+    if ('value' in field && name.test(field.name)) ids.add(field.value);
+  }
+  const notes: string[] = [];
+  for (const id of ids) {
+    const cancelled = own(supply.requests, id)?.cancelled;
+    if (cancelled) notes.push(`現在の台帳で依頼${id}は取消済み（理由「${cancelled.reason}」）`);
+  }
+  return notes;
+}
 export type Decision = { outcome: 'reenter' | 'dismiss' | null; reason: string; actor: string };
 // 確認を成立させた時点の基準。ここに含めた値のどれかが変われば確認は失効する。
 // snapshotKeyは保存先の写し全体を表す文字列（例：直列化した写し）。版や最終操作IDが同じでも、写しの内容が変われば値が変わるものを渡す。
@@ -94,7 +114,7 @@ export function candidateLines(review: ConflictReview): string[] {
     `解消の結果：${outcomeText(resolution.outcome)}`, `理由：${quotedText(resolution.reason)}`, `確認者：${resolution.actor}`, `確認日時：${resolution.at}`];
 }
 const latestSection = (latest: LatestRecord): PanelSection => ({ heading: '現在の記録（最新）',
-  lines: [`記録の版：${latest.revision}`, `最後の記録操作：${latest.lastWriter}`, `最終記録更新：${latest.recordedAt ?? '（なし）'}`, latest.summary] });
+  lines: [`記録の版：${latest.revision}`, `最後の記録操作：${latest.lastWriter}`, `最終記録更新：${latest.recordedAt ?? '（なし）'}`, latest.summary, ...(latest.requestNotes ?? [])] });
 const limitSection: PanelSection = { heading: '保持できる範囲の限界', lines: ['この未確定の入力は、このタブにだけ置いています。タブやブラウザーを閉じると残りません。', '共有の確認が必要な記録の一覧には登録していません。'] };
 
 // 現在の入力から確認の基準を一箇所で作る。表示する決定と確認の対象が食い違わないよう、基準は呼出側から別に受け取らない。結果が未選択なら基準を作れない。

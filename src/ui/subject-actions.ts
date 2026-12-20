@@ -16,11 +16,12 @@ export function fixSubject(form: HTMLFormElement, name: string, id: string): voi
   control.dispatchEvent(new Event('change', { bubbles: true }));
   const label = control.closest('label');
   if (label === null) throw new Error('対象の入力欄がありません');
-  const text = control.selectedOptions[0]?.textContent ?? id;
+  const selected = control.selectedOptions[0];
+  const text = selected?.textContent ?? id;
   const fixed = h('input', { type: 'hidden', name, value: id, 'data-conflict-label': `固定した対象：${text}` });
   control.removeAttribute('name');
   for (const key of ['codeTarget', 'codeQuantity', 'codeBasis', 'codeHold']) delete control.dataset[key];
   control.disabled = true;
   label.hidden = true;
-  label.after(h('p', { 'data-fixed-subject': '' }, `対象：${text}`), fixed);
+  label.after(h('p', { 'data-fixed-subject': '' }, `対象：${selected?.label ?? text}`), fixed);
 }

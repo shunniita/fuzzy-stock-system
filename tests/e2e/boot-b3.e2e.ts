@@ -95,6 +95,7 @@ test('B3 5.1: 保存結果不明は日本語の入力と確認事項を保持し
   await page.reload();
   await expect(page.locator('#save')).toContainText('unknown-box');
   await page.getByRole('button', { name: '照会する', exact: true }).click();
+  await expect(page.locator('#save')).toContainText('「取りやめる」を押しても保存済みの記録は残ります');
   await page.getByRole('button', { name: '保存済みとして確定する', exact: true }).click();
   await goTo(page, 'issues');
   await expect(page.locator('#issues')).toContainText('解消済み');
@@ -146,6 +147,8 @@ test('B3 5.1: 同じ操作の次の入力が保存に失敗したら前の成功
   await expect(page.getByRole('status')).toContainText('保存できなかった');
   await expect(page.getByRole('status')).not.toContainText('記録した');
   await expect(form.locator('[name=newId]')).toHaveValue('failed-box');
+  await expect(page.locator('#save')).toContainText('再読込すると入力が消えます');
+  await expect(page.getByRole('status')).toContainText('再読込すると入力が消えます');
   await goTo(page, 'stock');
   await expect(row(page, 'failed-box')).toHaveCount(0);
   await form.getByRole('button', { name: '記録する' }).click();

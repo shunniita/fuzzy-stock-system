@@ -78,7 +78,7 @@ test('1.1・2.1・3.1〜3.4: 0.1単位の品目を登録し、必要1・受け�
   // 割り当ての行が精度外でも、受け取りは記録してその行だけを断る（NEED-05b）。
   await goTo(page, 'stock');
   await expect(await record(page, 'receive', { newId: 'R3', item: 'D', unit: 'kg', project: 'A-001', location: 'S1', basis: 'counted', value: '0.1', r1request: 'op5', r1arrived: '0.05', r1good: '0' }, '11:00'))
-    .toContainText('受け取りは記録した。割り当ては拒否した（1行目：数量は最小単位0.1に合う値で入力する）。0行目までを記録した');
+    .toContainText('受け取りは記録した。割り当ては拒否した（1行目：数量は最小単位0.1に合う値で入力する）。割り当ては1件も記録していません');
   await expect(cell(page, 'R3', '記録上の数と根拠')).toContainText('0.1kg');
   await goTo(page, 'supply');
   await expect(group(page)).toContainText('依頼の未着 0.1kg');

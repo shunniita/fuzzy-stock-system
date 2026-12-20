@@ -1,3 +1,4 @@
+import { setChoiceNames } from './set-choice.ts';
 import { isUsable, type Inclusion } from '../domain/ledger.ts';
 import { own, processOf, quantityStepOf } from '../domain/masters.ts';
 import type { Basis } from '../domain/quantity.ts';
@@ -21,7 +22,7 @@ function inclusionField(name: string, label: string): HTMLLabelElement {
 }
 
 const recipesFor = (ctx: Ctx, item: string): ReceiptTemplate[] => Object.values(ctx.supply().receiptTemplates).filter((t) => t.product === item);
-const recipeLabel = (t: ReceiptTemplate) => `${t.name}（${t.productUnit === undefined ? '製品の単位が未宣言' : `製品1${t.productUnit}あたり`}）`;
+const recipeLabel = (t: ReceiptTemplate, name: string) => `${name}（${t.productUnit === undefined ? '製品の単位が未宣言' : `製品1${t.productUnit}あたり`}）`;
 // 候補を出した時点の前提。変わったら出し直させる。
 const previewSignature = (template: ReceiptTemplate, item: string, unit: string, basis: string, value: string) => JSON.stringify({ template, item, unit, basis, value });
 
@@ -95,7 +96,8 @@ function recipeStartFields(ctx: Ctx): HTMLElement[] {
   const fillRecipes = () => {
     const item = itemSelect!.querySelector('select')!.value, select = recipe.querySelector('select')!;
     const found = item ? recipesFor(ctx, item) : [];
-    select.replaceChildren(h('option', { value: '' }, found.length === 0 ? 'なし' : '選ぶ'), ...found.map((t) => h('option', { value: t.id }, recipeLabel(t))));
+    const choiceName = setChoiceNames(ctx.ledger(),ctx.supply());
+    select.replaceChildren(h('option', { value: '' }, found.length === 0 ? 'なし' : '選ぶ'), ...found.map((t) => h('option', { value: t.id }, recipeLabel(t,choiceName(t)))));
     recipe.hidden = preview.hidden = found.length === 0;
     // 構成が登録されていなければ推計せず、手入力の材料だけで作業の開始できる（2.1）。
     status.textContent = !item ? '' : found.length === 0 ? '構成未登録：この製品のセットがないので使用候補は出せません。材料は手入力の欄で入れてください。' : '';

@@ -154,6 +154,8 @@ export async function allOperationLabels(page: Page): Promise<string[]> {
   return labels;
 }
 
+const operationStatus = (page: Page) => page.locator('#input > [role=status]');
+
 export async function record(
   page: Page,
   op: keyof typeof opLabels,
@@ -167,7 +169,7 @@ export async function record(
   else await form.locator('[name=occurredAt]').fill(`2026-09-29T${at}`);
   await form.getByRole('button', { name: '記録する' }).click();
   await waitForPersistence(page);
-  return page.getByRole('status');
+  return operationStatus(page);
 }
 
 export async function waitForPersistence(page: Page): Promise<void> {
@@ -184,11 +186,11 @@ export async function set(control: Locator, value: string | boolean): Promise<vo
 // 回答欄が出たら選んで同じ入力を再送する。
 export async function answer(page: Page, inclusion: 'included' | 'notIncluded' | 'unknown'): Promise<void> {
   const form = page.getByRole('form', { name: '操作の入力' });
-  await expect(page.getByRole('status')).toContainText('回答が必要');
+  await expect(operationStatus(page)).toContainText('回答が必要');
   await form.locator('[name=inclusion]').selectOption(inclusion);
   await form.getByRole('button', { name: '記録する' }).click();
   await waitForPersistence(page);
-  await expect(page.getByRole('status')).toContainText('記録した');
+  await expect(operationStatus(page)).toContainText('記録した');
 }
 
 export async function recorded(page: Page, op: keyof typeof opLabels, values: Record<string, string | boolean>, at: string | null = '12:00'): Promise<void> {

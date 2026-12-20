@@ -6,6 +6,7 @@ import { candidateLines } from './conflict-ui.ts';
 import { faults, settlementOutcome, unknownSinceOf, type CommitResult, type Pending, type SaveCheck, type SaveOutcome, type Snapshot, type inquire } from './storage.ts';
 
 export type Inquiry = ReturnType<typeof inquire>;
+export const retryBeforeReload = '再読込すると入力が消えます。この画面でもう一度記録してください。';
 export type SaveView =
   | { kind: 'ready' }
   | { kind: 'reviewConflict' }
@@ -141,7 +142,7 @@ export function savePresentation(view: SaveView, errorNotice: string | null = nu
         : [`一部の記録は保存済み。もう一度は記録しない（操作ID：${view.opId}）`, '未保存の残りを取りやめた', ...targetLines(view.remainder.savedTargets, view.remainder.unsavedTargets)];
       break;
     case 'failed':
-      lines = ['保存できなかった（記録されていない）', `理由：${view.reason}`, '入力内容を残しています。もう一度記録できます。'];
+      lines = ['保存できなかった（記録されていない）', `理由：${view.reason}`, retryBeforeReload];
       break;
     case 'partial':
     case 'unknown': {
@@ -168,6 +169,7 @@ export function savePresentation(view: SaveView, errorNotice: string | null = nu
         lines.push(`照会の結果：${inquiry.total}単位中${inquiry.savedUnits}単位が保存済み`, ...unitLines(pending, inquiry.snapshot, inquiry.savedUnits));
         if (inquiry.savedUnits === inquiry.total) actions.push({ name: 'confirmSaved', label: '保存済みとして確定する' });
       }
+      lines.push('「取りやめる」を押しても保存済みの記録は残ります。');
       break;
     }
     case 'recovered': {

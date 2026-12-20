@@ -276,7 +276,7 @@ export function precisionHints(form: HTMLFormElement, ledger: Ledger, supply: Su
 export const itemOptions = (masters: Masters): [string, string][] =>
   Object.values(masters.items).filter((i) => i.active).map((i) => [i.id, `${i.name}（${i.code ?? unassignedCode}）`]);
 
-export function itemFields(masters: Masters, quantity: string | null = 'value'): HTMLElement[] {
+export function itemFields(masters: Masters, quantity: string | null = 'value'): [HTMLLabelElement, HTMLLabelElement] {
   const itemSelect = codeTarget(choiceField('item', '品目', itemOptions(masters)), 'item', quantity === null ? {} : { quantity, basis: 'basis' });
   const unitSelect = choiceField('unit', '単位', []);
   // 単位が一つの品目は選ぶまでもないので、その単位だけにする。
@@ -299,7 +299,10 @@ export const projectsOf = (masters: Masters): Project[] => [
 export const projectField = (masters: Masters) => codeTarget(choiceField('project', '案件・用途', projectsOf(masters).map((p) => [projectKey(p), projectText(masters, p)])), 'project', { hold: 'project' });
 // 案件・用途の内部の識別は common・unassigned にならない（登録で避ける）ので、値から案件・用途を戻せる。
 export function projectOf(v: Values): Project {
-  const key = v.text('project');
+  return projectFromKey(v.text('project'));
+}
+
+export function projectFromKey(key: string): Project {
   return key === 'common' ? { kind: 'common' } : key === 'unassigned' ? { kind: 'unassigned' } : { kind: 'case', id: key };
 }
 

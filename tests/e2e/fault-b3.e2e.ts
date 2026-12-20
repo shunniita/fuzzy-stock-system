@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { decodePending, decodeSnapshot } from '../../src/ui/storageparse.ts';
 import type { Snapshot } from '../../src/ui/storage.ts';
-import { waitForPersistence, selectOperation, goTo, cell, lot, record, recorded, row, set, waitForApp } from './helpers.ts';
+import { filePayload, openMasterKind, waitForPersistence, selectOperation, goTo, cell, lot, record, recorded, row, set, waitForApp } from './helpers.ts';
 
 const startedAt = new Date('2026-10-05T04:00:00+09:00');
 const retriedAt = new Date('2026-10-05T04:10:00+09:00');
@@ -418,9 +418,7 @@ test('4.6・4.10: 取りやめの確定後に応答を失っても再読込は�
   expect(errors).toEqual([]);
 });
 
-test('4.1・4.3・4.10: head確定後の例外と読込失敗でも未保存と断定せず、pendingと受け取り一件を保つ', async ({ page }) => {
-  const errors = pageErrors(page);
-  await empty(page);
+async function loseHeadResponseAndReadback(page: Page) {
   await page.evaluate(() => {
     const read = Storage.prototype.getItem;
     const write = Storage.prototype.setItem;
@@ -435,6 +433,35 @@ test('4.1・4.3・4.10: head確定後の例外と読込失敗でも未保存と�
       return read.call(this, key);
     };
   });
+}
+
+test('CSVの保存結果不明時に未登録と断定せず、照会後も取り込みは一度だけ', async ({page}) => {
+  await empty(page);
+  await goTo(page,'masters');
+  await openMasterKind(page,'品目');
+  await page.locator('#masters').getByRole('button',{name:'品目をファイルから取り込む',exact:true}).click();
+  const csv = new TextEncoder().encode('品番・コード,呼び名,単位\nCHECK01,架空の試験金具,個');
+  await page.locator('#input [name=itemImportFile]').setInputFiles(filePayload('check.csv','text/csv',csv));
+  const preview = page.locator('#input [aria-live=polite]');
+  await expect(preview).toContainText('登録できる1行');
+  await loseHeadResponseAndReadback(page);
+  await page.getByRole('form',{name:'操作の入力'}).getByRole('button',{name:'記録する'}).click();
+  await expect(page.locator('#save')).toContainText('保存結果不明');
+  const saved = await stored(page);
+  expect(saved.snapshot.ledger.masters.items['CHECK01']?.name).toBe('架空の試験金具');
+  expect(saved.snapshot.ledger.history.filter(entry=>entry.kind==='master' && entry.reason==='ファイルcheck.csvの2行目から取り込み')).toHaveLength(1);
+  await expect(page.locator('#input')).not.toContainText('未登録',{timeout:1000});
+  await page.getByRole('button',{name:'照会する',exact:true}).click();
+  await page.getByRole('button',{name:'保存済みとして確定する',exact:true}).click();
+  const settled = await stored(page);
+  expect(settled.pending).toBeNull();
+  expect(settled.snapshot.ledger).toEqual(saved.snapshot.ledger);
+});
+
+test('4.1・4.3・4.10: head確定後の例外と読込失敗でも未保存と断定せず、pendingと受け取り一件を保つ', async ({ page }) => {
+  const errors = pageErrors(page);
+  await empty(page);
+  await loseHeadResponseAndReadback(page);
   await record(page, 'receive', lot('partial-box', 'P', 'S1', 'counted', '8', { label }), '09:00');
   await expect(page.locator('#save')).toContainText('保存結果不明');
   await expect(page.locator('#save')).not.toContainText('保存できなかった');

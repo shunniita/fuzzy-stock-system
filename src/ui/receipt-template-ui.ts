@@ -7,11 +7,18 @@ import { placeOptions, projectField, projectKey, projectOf, quantityValue } from
 import { basisLabel, itemRef, locationRef, projectText } from './format.ts';
 import { activeCase, type Ctx, type UiOp } from './supply-ui.ts';
 import { readPinnedRecipe, receiptPreviewSignature } from './receipt-template-draft.ts';
+import { setChoiceNames } from './set-choice.ts';
 
 type DraftRow = { item: string; unit: string; perSet: string; location: string; assembly: string };
 const emptyRow = (): DraftRow => ({ item: '', unit: '', perSet: '', location: '', assembly: '' });
-const templateLabel = (ctx: Ctx, t: ReceiptTemplate): string => `${t.product === null ? '製品未設定' : itemRef(ctx.ledger().masters, t.product)}／${t.name}`;
-const choices = (ctx: Ctx): [string, string][] => Object.values(ctx.supply().receiptTemplates).map(t => [t.id, templateLabel(ctx, t)]);
+function templateLabel(ctx: Ctx, t: ReceiptTemplate, choiceName = setChoiceNames(ctx.ledger(),ctx.supply())) {
+  const product = t.product === null ? '製品未設定' : itemRef(ctx.ledger().masters, t.product);
+  return product + '／' + choiceName(t);
+}
+function choices(ctx: Ctx): [string, string][] {
+  const choiceName = setChoiceNames(ctx.ledger(),ctx.supply());
+  return Object.values(ctx.supply().receiptTemplates).map(t => [t.id, templateLabel(ctx,t,choiceName)]);
+}
 const changed = (node: HTMLElement) => node.dispatchEvent(new Event('input', { bubbles: true }));
 const templateChoice = (ctx: Ctx) => choiceField('template', 'セット（製品／名前）', choices(ctx));
 const emptyHelp = (ctx: Ctx) => h('p', {}, choices(ctx).length === 0 ? 'セットはまだありません。「セットの登録・変更」で製品ごとの部品構成を登録してください。' : 'セットからの計算は現物を数えた数ではありません。予定数・不足数・今回受け取った数と根拠を確かめてください。');
@@ -51,7 +58,8 @@ function draftRow(ctx: Ctx, index: number, draft: DraftRow, productUnit: string)
   const fillSources = () => {
     const child = pin.value ? readPinnedRecipe(pin.value, masters) : undefined;
     const eligible = Object.values(ctx.supply().receiptTemplates).filter(t => t.product === item.value && t.productUnit === unit.value && t.rows.every(row => row.assembly === undefined));
-    const options: [string, string][] = [['', '子構成なし'], ...eligible.map((t): [string, string] => [t.id, `${t.name}（1${t.productUnit}あたり）`])];
+    const choiceName = setChoiceNames(ctx.ledger(),ctx.supply());
+    const options: [string, string][] = [['', '子構成なし'], ...eligible.map((t): [string, string] => [t.id, `${choiceName(t)}（1${t.productUnit}あたり）`])];
     if (child && !eligible.some(t => t.id === child.id)) options.push([child.id, `${child.name}（取り込み済み・現在の候補なし）`]);
     source.replaceChildren(...options.map(([value, text]) => h('option', { value }, text))); source.value = child?.id ?? '';
     refresh.disabled = !child || !eligible.some(t => t.id === child.id);

@@ -170,7 +170,8 @@ function summaryCard(detail: CaseDetail, summary: CaseSummary, supply: Supply, p
   return h('section', { class: 'case-summary', 'aria-label': '数量カード' }, h('p', { 'data-progress': '' }, progressText(summary.progress, supply)), h('ul', {}, ...counts));
 }
 
-export type CaseActions = { ops: Readonly<Record<string, UiOp>>; open: (op: string, target: OperationTarget) => void };
+export type CaseActions = { ops: Readonly<Record<string, UiOp>>; open: (op: string, target: OperationTarget) => void;
+  forecastHint?: import('./supply-forecast.ts').ForecastHint };
 
 function opButtons(actions: CaseActions, target: OperationTarget, fits: (op: UiOp) => boolean): HTMLButtonElement[] {
   return Object.entries(actions.ops).filter(([, op]) => fits(op)).map(([key, op]) => {
@@ -217,6 +218,8 @@ export function caseDetailPanel(ledger: Ledger, supply: Supply, projectId: strin
     }
     if (group.production.length > 0) appendLines('工程ごとの数', group.production);
     appendLines('不足と判定', group.shortage.split('\n'));
+    const hint = actions?.forecastHint?.(group);
+    if (hint) article.append(hint);
     appendLines('その不足で止まっている作業', group.stops.length === 0 ? ['記録なし'] : group.stops);
     panel.append(article);
   }

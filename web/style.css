@@ -41,10 +41,10 @@ p { margin-block: 10px; }
 .bar label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); }
 #updated { color: var(--muted); font-size: 0.75rem; margin-left: auto; }
 main { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; padding-inline: clamp(12px, 2.5vw, 32px); }
-main > *, .destination > section { min-width: 0; }
+main > *, .destination > section, #supply-forecast { min-width: 0; }
 .destination, #unreadable-content { grid-column: 1; }
 .destination { display: grid; gap: 16px; }
-.destination > section, #input, #unreadable-content {
+.destination > section, #supply-forecast, #input, #unreadable-content {
   /* 強制配色では影が消えるので、透明な枠を線として出させる。 */
   background: var(--surface); border: 1px solid transparent; border-radius: var(--radius);
   padding: 0 16px 16px; box-shadow: var(--card-shadow);
@@ -88,6 +88,12 @@ main > *, .destination > section { min-width: 0; }
 .save-compact .save-notice, .save-compact .save-notice p { margin: 0; padding: 0; }
 .table-scroll { overflow-x: auto; max-width: 100%; margin-block: 16px; border: 1px solid var(--line); border-radius: 8px; }
 .table-scroll > table { min-width: 40rem; }
+#supply-forecast .table-scroll th:first-child {
+  position: sticky;
+  left: 0;
+  max-width: 8em;
+  box-shadow: 1px 0 var(--line);
+}
 table { border-collapse: collapse; width: 100%; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; min-width: 6em; max-width: 24rem; }
 th { background: var(--surface); color: var(--muted); font-weight: 600; white-space: normal; border-bottom-color: #d9d9d9; }
@@ -163,7 +169,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background:
   #app > header { padding-inline: 8px; }
   main { padding-inline: 8px; }
   #destinations button { padding: 10px; font-size: 0.8125rem; }
-  .destination > section, #input { padding: 0 12px 12px; }
+  .destination > section, #supply-forecast, #input { padding: 0 12px 12px; }
   h2 { margin-inline: -12px; padding-inline: 12px; }
   .filters, .management-group, .operation-picker, .code-input { padding: 12px; }
   .operation-picker { padding-bottom: 6px; }

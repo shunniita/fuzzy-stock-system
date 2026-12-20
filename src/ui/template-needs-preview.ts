@@ -1,3 +1,4 @@
+import { setChoiceNames } from './set-choice.ts';
 import type { Meta } from '../domain/ledger.ts';
 import type { TemplateNeedBatchInput, TemplateNeedGenerationInput, TemplateNeedGeneration } from '../domain/template-needs.ts';
 import type { TemplateNeedChangeInput } from './template-needs-edit-preview.ts';
@@ -27,8 +28,9 @@ export function previewMeta(form: HTMLFormElement | null, eventId: string): Meta
 }
 
 export function templateNeedOptions(state: State): [string, string][] {
+  const choiceName = setChoiceNames(state.ledger,state.supply);
   return Object.values(state.supply.receiptTemplates).map((template): [string, string] => [template.id,
-    `${template.name}／${template.product === null ? '製品未設定' : itemRef(state.ledger.masters, template.product)}／${currentTemplateVersionText(state.ledger.masters, state.supply, template.id)}`]);
+    `${choiceName(template)}／${template.product === null ? '製品未設定' : itemRef(state.ledger.masters, template.product)}／${currentTemplateVersionText(state.ledger.masters, state.supply, template.id)}`]);
 }
 
 export function generationPreview(state: State, result: Omit<TemplateNeedGeneration, 'ledger' | 'event'>): HTMLElement {

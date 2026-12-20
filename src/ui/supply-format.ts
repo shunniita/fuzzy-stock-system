@@ -354,13 +354,30 @@ function replenishmentHead(rule: NonNullable<StockItem['rule']>, stock: StockOfI
   return `数量の数値部分がなく、${notice.openIssue ? '未解決の確認事項がある' : '合算していない分・不明の部分だけな'}ので、補充の要否を断定できない`;
 }
 
+export function requestProgressText(ledger: Ledger, r: Request, due = ''): string {
+  return progressText(requestProgressOf(ledger.masters, r), r.unit, due);
+}
+
+type Progress = Pick<ReturnType<typeof requestProgressOf>, 'arrived' | 'outstanding' | 'good'>;
+
+export function appliedText(good: Progress['good'], unit: string): string {
+  return `・不足の解消に充てた良品${good}${unit}`;
+}
+
+export function progressText({ arrived, outstanding, good }: Progress, unit: string, due = ''): string {
+  if (outstanding === null) return '取消済み';
+  const amounts = `到着${arrived}${unit}・未着${outstanding}${unit}`;
+  const delivery = due ? '・納期：' + due : '';
+  const applied = arrived ? appliedText(good, unit) : '';
+  return amounts + (outstanding ? delivery + applied : applied + delivery);
+}
+
 function requestLines(ledger: Ledger, requests: readonly Request[]): string[] {
   const lines: string[] = [];
   const open = requests.filter((r) => r.cancelled === null);
   if (open.length === 0) lines.push('既存の依頼はない');
   for (const r of open) {
-    const { arrived, outstanding } = requestProgressOf(ledger.masters, r);
-    lines.push(`既存の依頼 ${r.id}：${r.quantity}${r.unit}・${r.vendor}・${replyText(r.reply)}・${r.orderConfirmedBy ? '注文の確定済み' : '注文の確定なし'}・到着${arrived}${r.unit}・未着${outstanding}${r.unit}`);
+    lines.push(`既存の依頼 ${r.id}：${r.quantity}${r.unit}・${r.vendor}・${replyText(r.reply)}・${r.orderConfirmedBy ? '注文の確定済み' : '注文の確定なし'}・${requestProgressText(ledger, r)}`);
   }
   return lines;
 }

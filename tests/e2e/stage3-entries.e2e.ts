@@ -199,6 +199,8 @@ test('選んだ記録から返品の受付確認: 実返却を固定して開き
   const actions = page.locator('#history').getByRole('group', { name: 'この記録にできる操作' });
   await actions.getByRole('button', { name: opLabels.returnAck, exact: true }).click();
   await expect(form(page).locator('input[type=hidden][name=handover]')).toHaveValue('op3');
+  await expect(form(page).locator('[data-fixed-subject]')).toContainText(/op3.*保管単位X.*4個（数えた）.*架空の返却先/);
+  await expect(form(page).locator('[data-handover-preview]')).toBeHidden();
   await submit(page);
   expect((await snapshotOf(page)).supply.acks['op3']).toBeDefined();
   await expect(actions.locator('[data-op=returnAck]')).toHaveCount(0);

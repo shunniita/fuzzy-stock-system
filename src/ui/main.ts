@@ -100,7 +100,8 @@ import { emptySupply } from '../domain/supply.ts';
 import { requireQuantityTotals } from '../domain/shortage.ts';
 import { processOptions, stopProcessOptions, amount, amountFields, countOrUnknown, MaterialInclusionRequired, formValue, precisionHints, quantityWarnings, quantityStepFor, quantityTargetOf, quantityValue, basisOptions, codeTarget, itemFields, itemOptions, lotOptions as lotChoices, placeOptions as placeChoices, projectField, projectKey, projectOf, registerFromValues, restrictPlaces, workLocationField } from './fields.ts';
 import { codeInput, type CodeHolds, type CodeInput } from './code-input.ts';
-import { recountWithReceiptChoice, renderConsumables, renderSupply, supplyAsOf, supplyOps, withProgressConfirmation, type Ctx, type UiOp, type UiSubject } from './supply-ui.ts';
+import { mountForecast } from './supply-forecast.ts';
+import { allocationBalance, recountWithReceiptChoice, renderConsumables, renderSupply, supplyAsOf, supplyOps, withProgressConfirmation, type Ctx, type UiOp, type UiSubject } from './supply-ui.ts';
 import { fixSubject, otherOperations, type OperationTarget } from './subject-actions.ts';
 import { nextLotId, nextSplitId, readMode, simpleOps, writeMode, type Mode } from './mode.ts';
 import { consumablesOf } from '../domain/packaging.ts';
@@ -109,7 +110,7 @@ import { seedLedger, seedScn02 } from './seed.ts';
 import { browserStore, fingerprintOf, initial, nextOpIdOf, sameSnapshot, targetsOf, unknownSinceOf, type CommitResult, type Pending, type RecordContents, type SettleResult, type Snapshot, type UnitState } from './storage.ts';
 import { backupFileName, recordCountsOf, viewFileName } from './backup.ts';
 import { authorityClient } from './shared-authority.ts';
-import { basisOf, captureDraft, confirmationStale, fieldsOf, panelModel, type CaptureSource, type ConfirmationBasis, type ControlLike, type Decision, type PanelState } from './conflict-ui.ts';
+import { basisOf, cancelledRequestLines, captureDraft, confirmationStale, fieldsOf, panelModel, type CaptureSource, type ConfirmationBasis, type ControlLike, type Decision, type PanelState } from './conflict-ui.ts';
 import { conflictPanelNode, type PanelHandlers } from './conflict-panel.ts';
 import { clearDraft, discardUnreadableDraft, readDraft, writeDraft } from './conflictdraft.ts';
 import { captureShared, recoveryRows, withdrawShared } from './shared-recovery.ts';
@@ -117,7 +118,7 @@ import { canonical, hashText, identityKey, openEntry, type ArchiveRow } from './
 import { sharedRecoveryPanel } from './shared-recovery-panel.ts';
 import { sharedBackupText } from './shared-backup.ts';
 import { conflictReviewFingerprint, parseConflictReview, reviewOpLabel, reviewPendingValues, reviewUsage, type ConflictEvidence, type ConflictReview, type ConflictField, type ConflictOrigin } from './conflictrecord.ts';
-import { backupResultText, pendingView, requestReset, resetPanel, savePanel, savePresentation, setupTestHooks, type FeedbackOrigin, type ResetRequest, type SaveActions, type SaveView } from './saveui.ts';
+import { backupResultText, pendingView, requestReset, resetPanel, retryBeforeReload, savePanel, savePresentation, setupTestHooks, type FeedbackOrigin, type ResetRequest, type SaveActions, type SaveView } from './saveui.ts';
 import { caseDetailPanel } from './caseview.ts';
 import { lotEvidencePanel } from './lot-evidence.ts';
 import { needImportOps } from './need-import-ui.ts';
@@ -135,6 +136,7 @@ import { returnIntakeOps } from './return-intake-ui.ts';
 const rootNode = document.getElementById('app');
 if (rootNode === null) throw new Error('画面のルートがありません');
 const appRoot = rootNode;
+const supplyForecast = mountForecast(document.getElementById('supply-forecast')!);
 const navigation = navigationOf(appRoot);
 let mode: Mode = readMode();
 appRoot.dataset['mode'] = mode;
@@ -1139,18 +1141,20 @@ async function submit(form: HTMLFormElement, answered: boolean, capture: FormCap
     if (saved.kind === 'unreadable') { renderAll(); return; }
     if (saved.kind === 'failed' || saved.kind === 'mismatch' || saved.kind === 'conflict') {
       if (saved.kind !== 'conflict' && liveInput?.form === form) liveInput.unsavedSend = true;
-      showInputError(form, saved.kind === 'failed' ? `保存できなかった。入力内容を残している：${saved.reason}` : saved.kind === 'mismatch' ? `記録していない：${saved.reason}` : '別の画面で記録が保存された。再読込してください');
+      showInputError(form, saved.kind === 'failed' ? `保存できなかった。${retryBeforeReload}理由：${saved.reason}` : saved.kind === 'mismatch' ? `記録していない：${saved.reason}` : '別の画面で記録が保存された。再読込してください');
       renderSave();
       return;
     }
     capture.units = units;
-    notice = result.notice ?? null;
+    notice = [result.notice, result.hint].filter(Boolean).join('。') || null;
   } catch (err) {
     showSubmissionError(form, err);
     return;
   }
   const review = savedReview(saveView);
-  message = pending === null && !stale ? { kind: 'ok', text: `記録した（操作${eventId}）${review ? `。${review}` : ''}${notice ? `。${notice}` : ''}` } : null;
+  const recordedLot = currentTarget?.kind === 'lot' ? own(ledger.lots, currentTarget.id) : undefined;
+  const remaining = recordedLot === undefined ? '' : `。${recordedLot.id}：${quantityText(recordedLot.quantity, recordedLot.unit)}`;
+  message = pending === null && !stale ? { kind: 'ok', text: `記録した（操作${eventId}）${review ? `。${review}` : ''}${notice ? `。${notice}` : ''}${remaining}` } : null;
   // 削除・利用停止・取消のように記録で対象が条件を外れたら、固定を解いて結果の文を出せる入力へ戻す。
   // 保管単位は使い切っても詳細から別の操作へ移れるよう、固定を残して理由を出す。
   if (message?.kind === 'ok' && currentTarget !== undefined && currentTarget.kind !== 'lot' && !targetFits(currentTarget)) currentTarget = undefined;
@@ -1206,9 +1210,17 @@ function fixTarget(form: HTMLFormElement, op: UiOp, target: OperationTarget): vo
     const place = placeName(ledger.masters, lot.location);
     const submit = form.querySelector('button[type=submit]')!;
     submit.setAttribute('aria-describedby', 'submit-target');
-    submit.before(
-      h('strong', { id: 'submit-target', 'data-submit-target': '' }, `${op.label}の対象：${item}／${place}／${lot.id}`),
-    );
+    const summary = h('strong', { id: 'submit-target', 'data-submit-target': '' });
+    const describe = () => {
+      const value = form.elements.namedItem('value'), to = form.elements.namedItem('location');
+      const amount = value instanceof HTMLInputElement && value.value !== '' ? `／${value.value}${lot.unit}` : '';
+      const destination = to instanceof HTMLSelectElement && to.value !== '' ? `→${to.selectedOptions[0]!.text}` : '';
+      summary.textContent = `${op.label}の対象：${item}／${place}／${lot.id}${amount}${destination}`;
+    };
+    describe();
+    form.addEventListener('input', describe);
+    form.addEventListener('change', describe);
+    submit.before(summary);
   }
 }
 
@@ -1361,6 +1373,8 @@ function renderDetail(): void {
   const mergedFrom = Object.values(ledger.lots).filter((l) => l.mergedInto === lot.id);
   const children = Object.values(ledger.lots).filter((l) => l.splitFrom === lot.id);
   const issues = openIssuesOf(ledger, lot.id);
+  const inputLot = liveInput !== null && currentTarget?.kind === 'lot' && currentTarget.id !== lot.id ? own(ledger.lots, currentTarget.id) : undefined;
+  if (inputLot !== undefined) root.append(h('p', { class: 'notice' }, `閲覧中。入力中の${allOps[currentOp]?.label ?? '操作'}の対象は${inputLot.id}（${placeName(ledger.masters, inputLot.location)}）のまま`));
   const row = (term: string, ...desc: Child[]) => [h('dt', {}, term), h('dd', {}, ...desc)];
   const actions = Object.entries(visibleOps()).filter(([, op]) => op.subject?.kind === 'lot' && op.subject.accepts(lot));
   if (actions.length > 0) {
@@ -1555,6 +1569,7 @@ function renderViews(): void {
   renderProduction();
   renderDetail();
   renderIssues();
+  supplyForecast.update(ledger, supply);
   renderRequests();
   renderCase();
   renderFollowup();
@@ -1902,6 +1917,17 @@ function confirmedReviewsNode(): HTMLElement {
   return node;
 }
 
+function conflictSupplyNotes(state: PanelState): string[] {
+  const notes = cancelledRequestLines(state, supply);
+  if (state.kind !== 'unresolved' || state.draft.opKey !== 'allocate') return notes;
+  const receipt = state.draft.fields.find(field => field.name === 'receipt');
+  if (receipt && 'value' in receipt && receipt.value) {
+    const balance = allocationBalance(ctx, receipt.value, '');
+    if (balance) notes.push(`箱${receipt.value}：${balance}`);
+  }
+  return notes;
+}
+
 function renderConflict(): void {
   const root = section('conflict');
   root.hidden = conflict === null && confirmedReviews().length === 0 && withdrawnNotice === null;
@@ -1917,7 +1943,9 @@ function renderConflict(): void {
   const offered = withdrawOffer();
   const actors = Object.values(ledger.masters.actors).filter(a => a.active).map(a => a.id);
   if (!actors.includes(conflictDecision.actor)) conflictDecision = { ...conflictDecision, actor: actors.includes(actorSelect.value) ? actorSelect.value : actors[0] ?? '' };
-  const model = panelModel({ state: conflict, latest: stale ? null : { revision: snapshot.revision, lastWriter: snapshot.lastWriter, recordedAt: lastRecordedAt(), summary: `在庫の保管単位${Object.keys(ledger.lots).length}件・履歴${ledger.history.length}件・照合記録${snapshot.conflictReviews.length}件${snapshot.conflictReviews.length === confirmedReviews().length ? '' : '（うち保存結果を確認中の1件）'}（業務操作の履歴とは別に数えます）` },
+  const model = panelModel({ state: conflict, latest: stale ? null : { revision: snapshot.revision, lastWriter: snapshot.lastWriter, recordedAt: lastRecordedAt(),
+    requestNotes: conflictSupplyNotes(conflict),
+    summary: `在庫の保管単位${Object.keys(ledger.lots).length}件・履歴${ledger.history.length}件・照合記録${snapshot.conflictReviews.length}件${snapshot.conflictReviews.length === confirmedReviews().length ? '' : '（うち保存結果を確認中の1件）'}（業務操作の履歴とは別に数えます）` },
     decision: conflictDecision, copied: conflictCopied, confirmed: conflictConfirmed, snapshotKey: snapshotKey(), epoch: resetEpoch, hold: conflictHold(),
     capacity: candidateUsage(), withdraw: offered === null ? null : { offered, ack: withdrawFixed !== null } });
   root.append(conflictPanelNode(model, { decision: conflictDecision, copied: conflictCopied, confirmedChecked: conflictConfirmed !== null, actors, withdrawAck: withdrawFixed !== null }, conflictHandlers));
@@ -2102,7 +2130,7 @@ function renderCase(): void {
     if (event.target instanceof HTMLSelectElement) selectedProject = event.target.value;
     renderCase();
   });
-  root.append(choice, caseDetailPanel(ledger, supply, selectedProject, id => { selectedLot = id; renderViews(); navigation.select({ kind: 'detail' }); }, { ops: allOps, open: switchOperation }));
+  root.append(choice, caseDetailPanel(ledger, supply, selectedProject, id => { selectedLot = id; renderViews(); navigation.select({ kind: 'detail' }); }, { ops: allOps, open: switchOperation, forecastHint: supplyForecast.hint }));
   wrapTables(root);
 }
 
@@ -2149,6 +2177,7 @@ function scheduleSupplyDate(): void {
 
 function renderRequests(): void {
   renderSupply(ctx, {
+    forecastHint: supplyForecast.hint,
     ops: allOps,
     selected: selectedRequest,
     select: (id, focus) => {
@@ -2195,7 +2224,7 @@ function renderSets(): void {
 
 function renderFollowup(): void {
   const root = section('followup');
-  root.append(followupPanel(ledger, supply, supplyAsOf()));
+  root.append(followupPanel(ledger, supply, supplyAsOf(), supplyForecast.hint));
   wrapTables(root);
 }
 
@@ -2306,6 +2335,8 @@ const saveActions: SaveActions = {
 };
 
 function renderSave(): void {
+  supplyForecast.setBlocked(stale || pending !== null || (conflict !== null && conflict.kind !== 'resolved')
+    || ['unknown', 'partial', 'conflict', 'reviewConflict', 'replaceUncertain', 'unreadable'].includes(saveView.kind));
   syncNavigation();
   const active = document.activeElement;
   const focusOrigin = active !== null && document.getElementById('management-feedback')!.contains(active) ? 'management'

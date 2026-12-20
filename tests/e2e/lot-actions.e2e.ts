@@ -21,8 +21,9 @@ test('保管単位から使用: 対象を固定し、選び直さず同じ所属
   await form.locator('[name=basis]').selectOption('counted');
   await form.locator('[name=value]').fill('3');
   await form.locator('[name=usedFor]').fill('架空の使用');
+  await expect(form.locator('[data-submit-target]')).toContainText('action-p／3個');
   await form.getByRole('button', { name: '記録する', exact: true }).click();
-  await expect(page.locator('#input > [role=status]')).toContainText('記録した');
+  await expect(page.locator('#input > [role=status]')).toContainText('action-p：記録上の数17個');
   const saved = await snapshotOf(page);
   expect(saved.ledger.lots['action-p']?.quantity).toMatchObject({ kind: 'known', numeric: { value: 17 } });
   expect(saved.ledger.lots['action-p']?.project).toEqual({ kind: 'case', id: 'A-001' });
@@ -52,6 +53,8 @@ test('操作切替: 取消・同じ対象・閲覧移動で固定対象と日時
   await expect(destination).toContainText('架空部品P');
   await expect(destination).toContainText('棚S1');
   await expect(destination).not.toContainText('keep-q');
+  await expect(destination).toContainText('→');
+  await expect(page.locator('#detail')).toContainText('閲覧中。入力中の移動の対象はkeep-p');
   page.once('dialog', dialog => dialog.dismiss());
   await page.locator('#detail').getByRole('button', { name: opLabels.move, exact: true }).click();
   expect(await form.evaluate((node, old) => node === old, original)).toBe(true);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { snapshotOf } from './conflict-helpers.ts';
 import { allOperationLabels, selectOperation, goTo, cell, record, recorded, startEmpty } from './helpers.ts';
 
 const supplyLog = (page: Page) => page.locator('#supply');
@@ -292,6 +293,30 @@ test('2.4・3.3: 必要な数が未登録の群（申告だけ）は判定不能
 });
 
 const stock = (page: Page, item: string) => page.locator(`#consumables article[data-stock="${item}"]`);
+
+test('共通ねじの分納で未着が0本でも、不足解消に充てた良品数を補充確認と依頼に残す', async ({page}) => {
+  await startEmpty(page);
+  const screw = {project:'common',item:'S',unit:'本'};
+  await recorded(page,'requestRecord',{...request,...screw,quantity:'100',requestedOn:'2026-09-29'},'08:00');
+  const receive = (newId:string,value:string,good:string,time:string) => recorded(page,'receive',{
+    ...screw,newId,location:'S1',basis:'counted',value,r1request:'op1',r1arrived:value,r1good:good,
+  },time);
+  await receive('FIRST','60','55','09:00');
+  await goTo(page,'supply');
+  const common = stock(page,'S');
+  const line = common.locator('li').filter({hasText:'既存の依頼 op1'});
+  await expect(line).toContainText('到着60本・未着40本');
+  await expect(line).toContainText('不足の解消に充てた良品55本',{timeout:1200});
+  await receive('LAST','40','0','10:00');
+  await page.reload();
+  await goTo(page,'supply');
+  await expect(common).toContainText('補充確認：');
+  await expect(line).toContainText('到着100本・未着0本・不足の解消に充てた良品55本');
+  await expect(page.locator('#supply article').filter({hasText:'依頼 op1：'})).toContainText('到着100本・未着0本・不足の解消に充てた良品55本');
+  const last = (await snapshotOf(page)).supply.requests.op1!.arrivals.find(a=>a.receiptLotId==='LAST')!;
+  await recorded(page,'arrivalRevise',{arrival:'op1/'+last.id,arrived:'40',good:'40'},'11:00');
+  await expect(line).toContainText('到着100本・未着0本・不足の解消に充てた良品95本');
+});
 
 test('6.6・AT-42・AT-20・9.2〜9.5: ネジは未開封の箱と開封済みを分け、約2200本・未確認部分ありと補充確認を、既存の依頼1箱と並べて示す。依頼は自動で作らず、区分は本数にしない', async ({ page }) => {
   await startEmpty(page);

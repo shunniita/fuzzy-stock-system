@@ -115,7 +115,7 @@ export function followupText(ledger: Ledger, supply: Supply, asOf: DateText): st
   }).join('\n\n');
 }
 
-export function followupPanel(ledger: Ledger, supply: Supply, asOf: DateText): HTMLElement {
+export function followupPanel(ledger: Ledger, supply: Supply, asOf: DateText, forecastHint?: import('./supply-forecast.ts').ForecastHint): HTMLElement {
   const panel = h('div', { role: 'region', 'aria-label': '未着・不足・対応一覧' });
   const rows = followupRowsOf(ledger, supply, asOf);
   if (rows.length === 0) {
@@ -126,7 +126,9 @@ export function followupPanel(ledger: Ledger, supply: Supply, asOf: DateText): H
   for (const row of rows) {
     const display = displayOf(row, ledger, supply, asOf);
     body.append(h('tr', { 'data-item': row.key.item, 'data-unit': row.key.unit },
-      ...[display.group, display.need, display.requests, display.state, display.stops].map((cell) => h('td', {}, ...cell.split('\n').map((line) => h('p', {}, line)))),
+      ...[display.group, display.need, display.requests, display.state, display.stops].map((cell, i) =>
+        h('td', {}, ...cell.split('\n').map((line) => h('p', {}, line)),
+          i === 1 && row.key.project.kind === 'case' && forecastHint?.(row.key))),
     ));
   }
   panel.append(h('table', {},

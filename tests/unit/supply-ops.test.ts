@@ -37,6 +37,18 @@ describe('受け取り（依頼への割り当てつき）の操作', () => {
     expect(r.notice).toContain('op10-a2');
   });
 
+  test('取り分けの案内には記録できた行だけを使い、部分成功の通知も残す', () => {
+    const rows = { r1request: 'q1', r1arrived: '8', r1good: '8', r2request: 'q2', r2arrived: '5', r2good: '0' };
+    const refused = run(state(), receiveValues(rows));
+    expect(refused.notice).toContain('割り当ては拒否した（2行目');
+    expect(refused.hint).toBeUndefined();
+
+    const mixed = run(state(), receiveValues({ ...rows, r1good: '6' }));
+    expect(mixed.notice).toContain('割り当ては拒否した（2行目');
+    expect(mixed.hint).toContain('「取り分ける」');
+    expect(mixed.state.ledger.lots['R1']).toMatchObject({ holds: [], quantity: { numeric: { value: 10 } } });
+  });
+
   test('5.1: 受け取りを登録して実際に受け取った数を記録し、行がなくてもよい', () => {
     const r = run(state(), receiveValues());
     expect(r.notice).toBeUndefined();

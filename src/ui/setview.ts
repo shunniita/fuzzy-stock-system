@@ -1,3 +1,4 @@
+import { setChoiceNames } from './set-choice.ts';
 import type { Ledger } from '../domain/ledger.ts';
 import type { ReceiptTemplate } from '../domain/receipt-template.ts';
 import type { Supply } from '../domain/supply.ts';
@@ -23,13 +24,14 @@ function savedRecordText(supply: Supply, id: string): string {
 
 export function setsPanel(ledger: Ledger, supply: Supply, selection: SetSelection, select: (value: SetSelection) => void, operate: (key: string, id?: string) => void, labelOf: (key: string) => string): HTMLElement[] {
   const templates = Object.values(supply.receiptTemplates);
+  const choiceName = setChoiceNames(ledger,supply);
   const product = selectField('set-product', '製品で絞る', [['', 'すべて'], ...Object.values(ledger.masters.items).map(item => [item.id, itemRef(ledger.masters, item.id)] as const)], selection.product);
   product.addEventListener('change', () => select({ product: product.querySelector('select')!.value, template: '' }));
   const register = h('button', { type: 'button' }, 'セットを登録');
   register.addEventListener('click', () => operate('templateSave'));
   const found = templates.filter(template => !selection.product || template.product === selection.product);
   const list = h('ul', { class: 'set-list', 'aria-label': '登録済みセット' }, ...found.map(template => {
-    const button = h('button', { type: 'button', 'data-set': template.id }, template.name);
+    const button = h('button', { type: 'button', 'data-set': template.id }, choiceName(template));
     if (template.id === selection.template) button.setAttribute('aria-current', 'true');
     button.addEventListener('click', () => select({ ...selection, template: template.id }));
     return h('li', {}, button, h('p', {}, `${template.product === null ? '製品未設定' : itemRef(ledger.masters, template.product)}／${template.productUnit ?? '単位未設定'}／${template.rows.length}行`), h('p', {}, savedRecordText(supply, template.id)));
@@ -42,7 +44,7 @@ export function setsPanel(ledger: Ledger, supply: Supply, selection: SetSelectio
       button.addEventListener('click', () => operate(key, template.id));
       return button;
     };
-    detail.append(h('h3', {}, template.name),
+    detail.append(h('h3', {}, choiceName(template)),
       // セットから入る人には主操作を目的の言葉で示す。押した後の操作欄は既存の操作名のまま。
       action('templateReceive', 'このセットの部品を受け取る'),
       action('templateNeedGenerate'), action('recipeStart'),

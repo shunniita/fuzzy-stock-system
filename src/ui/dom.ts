@@ -20,16 +20,20 @@ export function field(label: string, control: HTMLElement): HTMLLabelElement {
   return h('label', {}, label, control);
 }
 
-export function selectField(name: string, label: string, options: readonly (readonly [string, string])[], value = ''): HTMLLabelElement {
+// 保存中断時の入力控えは従来の本文を読む。画面だけに補う情報はoptionのlabelに渡す。
+type Choice = readonly [value: string, text: string, display?: string];
+
+export function selectField(name: string, label: string, options: readonly Choice[], value = ''): HTMLLabelElement {
   const select = h('select', { name });
-  for (const [v, text] of options) select.append(h('option', { value: v }, text));
+  for (const [v, text, display] of options)
+    select.append(h('option', { value: v, label: display, 'aria-label': display }, text));
   if (value) select.value = value;
   return field(label, select);
 }
 
 // 先頭の選択肢のまま送ると、選んでいない値（数えた、案件・用途A-001等）が黙って記録されるので、空から始めて選ばせる。
 // 未選択は記録前に拒否する（submit）。ブラウザーのrequiredは、隠れた欄があると送信ごと止まり理由も残らないので使わない。
-export function choiceField(name: string, label: string, options: readonly (readonly [string, string])[]): HTMLLabelElement {
+export function choiceField(name: string, label: string, options: readonly Choice[]): HTMLLabelElement {
   const node = selectField(name, label, [['', '選ぶ'], ...options]);
   node.querySelector('select')!.dataset['required'] = label;
   return node;

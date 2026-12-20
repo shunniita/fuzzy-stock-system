@@ -215,13 +215,13 @@ describe('Task6 3.2: 受け取りの割り当て行の精度外は、その行�
     expect(result.state.supply.receipts['R1']?.received).toBe(1);
     expect(result.state.supply.requests['q2']?.arrivals).toEqual([]);
     expect(result.state.supply.requests['q3']?.arrivals).toEqual([]);
-    expect(result.notice).toMatch(/^受け取りは記録した。割り当ては拒否した（2行目：.+）。1行目までを記録した。最後に記録した操作はrcv-a1$/);
+    expect(result.notice).toMatch(/^受け取りは記録した。割り当ては拒否した（2行目：.+）。1行目までを記録した。最後に記録した操作はrcv-a1。保管単位「R1」は再登録せず、未記録分は「受け取った現物への割り当て」で確認してください。$/);
     expect(result.units).toHaveLength(2);
   });
 
   test('一行目が読めなければ、受け取りだけを記録する', () => {
     const result = receive(requested('個'), '個', { r1request: 'q1', r1arrived: 'abc', r1good: '0' });
     expect(result.state.supply.receipts['R1']?.received).toBe(1);
-    expect(result.notice).toContain('（1行目：数量は十進数で入力する）。0行目までを記録した。最後に記録した操作はrcv-c');
+    expect(result.notice).toContain('（1行目：数量は十進数で入力する）。割り当ては1件も記録していません。最後に記録した操作はrcv-c。保管単位「R1」は再登録せず');
   });
 });

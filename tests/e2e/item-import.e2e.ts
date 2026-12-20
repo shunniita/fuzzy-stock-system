@@ -103,10 +103,13 @@ test('品目の取り込み: 取りやめ・選び直し・別の操作・再読
   await openImport(page);
   const before = await storageBytes(page);
   const form = page.getByRole('form', { name: '操作の入力' });
+  const submit = form.getByRole('button', { name: '記録する' });
   await choose(page, csv('a.csv', good));
   await expect(preview(page)).toContainText('登録できる2行');
+  await expect(submit).toHaveText('全2品目を記録する',{timeout:1200});
   await page.getByRole('button', { name: '取りやめる', exact: true }).click();
   await expect(preview(page)).toHaveText('');
+  await expect(submit).toHaveText('記録する');
   expect(await storageBytes(page)).toEqual(before);
   await form.getByRole('button', { name: '記録する' }).click();
   await expect(page.getByRole('status')).toContainText('取り込むファイルを選ぶ');
@@ -114,15 +117,21 @@ test('品目の取り込み: 取りやめ・選び直し・別の操作・再読
 
   await choose(page, csv('a.csv', good));
   await expect(preview(page)).toContainText('登録できる2行');
-  await choose(page, csv('b.csv', '呼び名,単位\n架空取込部品5,個\n'));
+  await choose(page, csv('b.csv', '呼び名,単位\n架空取込部品5,個\n架空取込部品6,\n'));
+  await expect(preview(page)).toContainText('登録できる1行・誤り1行');
+  await expect(submit).toHaveText('記録する');
+  await choose(page, csv('b.csv', '呼び名,単位\n,\n架空取込部品5,個\n'));
+  await expect(preview(page)).toContainText('飛ばした空の行1行');
   await expect(preview(page)).toContainText('登録できる1行');
   await expect(preview(page)).not.toContainText('架空取込部品1');
+  await expect(submit).toHaveText('全1品目を記録する');
   // 行き先の移動は入力欄を変えないので、プレビューは残る。操作の切り替えで消える。
   await goTo(page, 'masters');
   await openMasterKind(page, '品目');
   page.once('dialog', (dialog) => void dialog.accept());
   await page.locator('#masters').getByRole('button', { name: '品目を登録', exact: true }).click();
   await expect(page.locator('#input [name=op]')).toHaveValue('masterItem');
+  await expect(submit).toHaveText('記録する');
   await page.locator('#masters').getByRole('button', { name: '品目をファイルから取り込む', exact: true }).click();
   await expect(preview(page)).toHaveText('');
 

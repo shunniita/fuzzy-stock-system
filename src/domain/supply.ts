@@ -3,7 +3,7 @@ import type { NeedImportDetail } from './need-import.ts';
 import type { ReceiptTemplate, TemplateReceipt } from './receipt-template.ts';
 import type { UsageEstimate } from './usage-estimate.ts';
 import { observe } from './quantity.ts';
-import { inputStepOf, own, quantityStepOf, type Masters } from './masters.ts';
+import { inputStepOf, own, quantityStepOf, refOf, type Masters } from './masters.ts';
 import { addScalar, subtractScalar, sumScalars, validateScalar, type Step } from './scalar.ts';
 import { checkTime, createdAtOf, deepFreeze, occurredAtOf, register, voidOf, type HoldReason, type Ledger, type Lot, type Meta, type Project } from './ledger.ts';
 import { captureItemLabels, type EventItemLabels } from './history-labels.ts';
@@ -494,11 +494,18 @@ function arrivalStepOf(masters: Masters, item: string, unit: string, a: Pick<Arr
   return inputStepOf(masters, item, unit, a.arrived);
 }
 
-function checkArrivalCounts(arrived: number, good: number, positive: boolean, step: Step): void {
+export function checkArrivalCounts(arrived: number, good: number, positive: boolean, step: Step): void {
   checkCount(arrived, step, positive, `届いた数は${countRange(step, positive)}で入力する`);
   const goodMessage = `使える数は0以上で、届いた数以下の${step === 1 ? '整数' : '値'}で入力する`;
   checkCount(good, step, false, goodMessage);
   if (good > arrived) throw new Error(goodMessage);
+}
+
+export function arrivalMismatch(masters: Masters, lot: Pick<Lot, 'project' | 'item' | 'unit'>, request: Request): string | null {
+  if (!sameProject(lot.project, request.project)) return '別の案件・用途の現物は割り当てしない（案件・用途の付け替えは別の操作）';
+  if (lot.item !== request.item) return `依頼の品目${refOf(masters.items, request.item)}と、現物の品目${refOf(masters.items, lot.item)}が違う`;
+  if (lot.unit !== request.unit) return `依頼の単位${request.unit}と、現物の単位${lot.unit}が違う`;
+  return null;
 }
 
 // 届いた数の合計が実際に受け取った数を超える割り当ては拒否する。受け取りの現物（台帳）は、この関数が拒否しても残る（NEED-05b）。
@@ -515,9 +522,8 @@ export function allocateArrival(ledger: Ledger, supply: Supply, meta: Meta, requ
   }
   const received = receipt.received;
   if (received === null) throw new Error(`保管単位 ${a.receiptLotId} の実際に受け取った数は未確認（数が不明で受け取り）。残りを数えて逆算するか、数えて実際に受け取った数を確定してから割り当てする`);
-  if (!sameProject(lot.project, request.project)) throw new Error('別の案件・用途の現物は割り当てしない（案件・用途の付け替えは別の操作）');
-  if (lot.item !== request.item) throw new Error(`依頼の品目${request.item}と、現物の品目${lot.item}が違う`);
-  if (lot.unit !== request.unit) throw new Error(`依頼の単位${request.unit}と、現物の単位${lot.unit}が違う`);
+  const mismatch = arrivalMismatch(masters, lot, request);
+  if (mismatch) throw new Error(mismatch);
   // 受け取りの現物ができた日時より前と言える日時の割り当ては、起きえない前後なので記録しない（どちらかの日時が不明なら比べない）。
   const createdAt = createdAtOf(ledger, a.receiptLotId);
   if (createdAt !== null && meta.occurredAt !== null && Date.parse(createdAt) > Date.parse(meta.occurredAt)) {

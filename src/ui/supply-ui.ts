@@ -4,7 +4,9 @@ import {
   acknowledgeReturn,
   allocateArrival,
   allocatedToReceipt,
+  arrivalMismatch,
   cancelRequest,
+  checkArrivalCounts,
   confirmOrder,
   declareShortage,
   linkDeclaration,
@@ -34,13 +36,14 @@ import {
 } from '../domain/supply.ts';
 import { checkField, choiceField, h, section, selectField, textField, type Values } from './dom.ts';
 import { fixSubject, otherOperations } from './subject-actions.ts';
-import { amount, amountFields, arrivalIds, arrivalKey, countOrUnknown, quantityValue, codeTarget, itemFields, placeOptions, projectField, projectKey, projectOf } from './fields.ts';
-import { basisLabel, caseRef, itemNameText, itemRef, jst, locationRef, projectText, quantityText, tokyoText } from './format.ts';
+import { amount, amountFields, arrivalIds, arrivalKey, countOrUnknown, quantityValue, codeTarget, itemFields, placeOptions, projectField, projectFromKey, projectKey, projectOf } from './fields.ts';
+import { basisLabel, caseRef, handoverText, itemNameText, itemRef, jst, locationRef, projectText, quantityText, tokyoText } from './format.ts';
 import type { Masters } from '../domain/masters.ts';
-import { own, requireActive } from '../domain/masters.ts';
+import { own, quantityStepOf, requireActive } from '../domain/masters.ts';
+import { parseScalar, subtractScalar, type Step } from '../domain/scalar.ts';
 import { consumablesOf, replenishmentOf, stockOf } from '../domain/packaging.ts';
 import { dateStatusOf, groupsOf, requestSummaryOf, shortageOf, stopsOf, type GroupKey } from '../domain/shortage.ts';
-import { consumableLinesText, needQuantityText, receivedText, requestDateText, remainderText, replyText, requestStateText, shortageLinesText, stateTriadText, stopLineText, supplyEventText, supplyOccurredText } from './supply-format.ts';
+import { consumableLinesText, needQuantityText, receivedText, requestDateText, remainderText, replyText, requestProgressText, requestStateText, shortageLinesText, stateTriadText, stopLineText, supplyEventText, supplyOccurredText } from './supply-format.ts';
 import { createHistoryTargetCollector } from '../domain/history-targets.ts';
 import { templateNeedContextOf, templateNeedInfo } from '../domain/template-needs.ts';
 import { progressUnitOf, templateNeedOriginText, templateNeedVersionText } from './template-needs-format.ts';
@@ -68,7 +71,7 @@ export type UiOp = {
   caseSubject?: CaseSubject;
   fields: () => HTMLElement[];
   validateBeforeSave?: (form: HTMLFormElement | null, state: State) => void;
-  run: (s: State, m: Meta, v: Values, inclusion: Inclusion | undefined) => { state: State; notice?: string; units?: State[] };
+  run: (s: State, m: Meta, v: Values, inclusion: Inclusion | undefined) => { state: State; notice?: string; hint?: string; units?: State[] };
 };
 
 // 超過は記録の結果を見て初めて分かるので、実行後に比べ、確認なしなら結果を捨てて止める。
@@ -140,8 +143,21 @@ function replyOf(v: Values): Reply {
   return { kind, date };
 }
 
-const requestLabel = (m: Masters, r: Request): string =>
-  `${r.id}：${projectText(m, r.project)}・品目${itemRef(m, r.item)}・${r.quantity}${r.unit}（${r.vendor}、${replyText(r.reply)}${r.orderConfirmedBy ? '、注文の確定済み' : ''}）`;
+const requestOrigin = (r: Request): string => `${r.vendor}、依頼日${r.requestedOn}`;
+
+const requestSubject = (m: Masters, r: Request) => `${projectText(m, r.project)}・品目${itemRef(m, r.item)}`;
+const requestReply = (r: Request, origin: string) =>
+  `（${origin}、${replyText(r.reply)}${r.orderConfirmedBy ? '、注文の確定済み' : ''}）`;
+
+function requestChoice(m: Masters, r: Request): string {
+  const { outstanding } = requestProgressOf(m, r);
+  const status = outstanding === null ? '取消済み' : `未着${outstanding}${r.unit}`;
+  return `${r.id}：${status}／依頼${r.quantity}${r.unit}・${requestSubject(m, r)}${requestReply(r, requestOrigin(r))}`;
+}
+
+// 復旧用の入力値に使う従来の文面は維持し、変動する未着数は表示と読み上げにだけ含める。
+const requestOption = (m: Masters, r: Request) =>
+  [r.id, `${r.id}：${requestSubject(m, r)}・${r.quantity}${r.unit}${requestReply(r, r.vendor)}`, requestChoice(m, r)] as const;
 
 const requestField = (ctx: Ctx, where: (r: Request) => boolean = () => true) =>
   choiceField(
@@ -149,7 +165,7 @@ const requestField = (ctx: Ctx, where: (r: Request) => boolean = () => true) =>
     '依頼',
     Object.values(ctx.supply().requests)
       .filter((r) => r.cancelled === null && where(r))
-      .map((r) => [r.id, requestLabel(ctx.ledger().masters, r)]),
+      .map((r) => requestOption(ctx.ledger().masters, r)),
   );
 
 const projectOfValue = (v: Values): Project => projectOf(v);
@@ -159,8 +175,104 @@ const liveRequest = (field = 'request', extra: (r: Request) => boolean = () => t
 // 案件・用途の欄は利用中の案件だけを候補にするので、固定できるのも利用中だけ。
 export const activeCase: CaseSubject = { field: 'project', accepts: (c) => c.active };
 
+function handoverField(ledger: Ledger, accepts: (e: LedgerEvent) => boolean): HTMLLabelElement {
+  const label = choiceField('handover', '実返却（外への引渡し）',
+    ledger.history.filter(accepts).map(e => [e.eventId, `${e.eventId}：${handoverText(ledger, e)}`]));
+  const select = label.querySelector('select')!;
+  // 選択欄で切れる全文を折り返す。履歴から対象を固定するとラベルごと隠れる。
+  const preview = h('span', { 'data-handover-preview': '', 'aria-hidden': 'true' });
+  preview.hidden = true;
+  select.addEventListener('change', () => {
+    preview.hidden = !select.value;
+    preview.textContent = select.value ? select.selectedOptions[0]!.textContent : '';
+  });
+  label.append(preview);
+  return label;
+}
+
+function arrivalRevisionFields(ctx: Ctx): HTMLElement[] {
+  const options = Object.values(ctx.supply().requests).flatMap(r => r.arrivals.map(a => {
+    const cancelled = r.cancelled ? '、依頼は取消済み' : '';
+    const original = `${r.id}への割り当て${a.id}：到着${a.arrived}・良品${a.good}（保管単位${a.receiptLotId}${cancelled}）`;
+    const display = `保管単位${a.receiptLotId}・到着${a.arrived}${r.unit}・良品${a.good}${r.unit}（依頼${r.id}、${requestOrigin(r)}、割り当て${a.id}${cancelled}）`;
+    return [arrivalKey(r.id, a.id), original, display] as const;
+  }));
+  const choice = choiceField('arrival', '割り当て', options);
+  const select = choice.querySelector('select')!;
+  if (!options.length) select.options[0]!.textContent = '訂正できる割り当てがありません';
+  const preview = h('p', { 'data-arrival-preview': '', 'aria-hidden': 'true' });
+  preview.hidden = true;
+  const arrived = textField('arrived', '訂正後の届いた数', 'number');
+  const good = textField('good', '訂正後の使える数', 'number');
+  bindArrivalCounts([select], arrived, good);
+  select.addEventListener('change', () => {
+    preview.hidden = !select.value;
+    preview.textContent = select.value ? select.selectedOptions[0]!.label : '';
+  });
+  return [choice, preview, arrived, good];
+}
+
+export function allocationBalance(ctx: Ctx, lotId: string, requestId: string): string {
+  const ledger = ctx.ledger(), supply = ctx.supply();
+  const lot = own(ledger.lots, lotId), receipt = own(supply.receipts, lotId);
+  if (!lot || !receipt) return '';
+  const { received } = receipt;
+  if (received === null) return '受入数が未確認のため、割り当てできません';
+  const request = own(supply.requests, requestId);
+  const mismatch = request && arrivalMismatch(ledger.masters, lot, request);
+  if (mismatch) return mismatch;
+  const step = quantityStepOf(ledger.masters, lot.item, lot.unit);
+  const allocated = allocatedToReceipt(supply, ledger.masters, lotId);
+  if (allocated > received)
+    return `割り当てが受入数を${subtractScalar(allocated, received, step)}${lot.unit}超えています。「割り当ての訂正」で確認してください`;
+  const mark = receiptStatusOf(ledger, supply, lotId) === 'provisional' ? '（仮）' : '';
+  return `依頼への割り当て残り ${subtractScalar(received, allocated, step)}${lot.unit}${mark}`;
+}
+
+function laterAllocationFields(ctx: Ctx) {
+  const receipt = receiptField(ctx);
+  const select = receipt.querySelector('select')!;
+  const request = requestField(ctx);
+  const requestSelect = request.querySelector('select')!;
+  const targets = [select, requestSelect];
+  const balance = h('p', { 'data-allocation-balance': '', 'aria-live': 'polite' });
+  balance.hidden = true;
+  function refreshBalance() {
+    balance.textContent = allocationBalance(ctx, select.value, requestSelect.value);
+    balance.hidden = !balance.textContent;
+  }
+  for (const target of targets) target.addEventListener('change', refreshBalance);
+  const arrived = textField('arrived', '届いた数', 'number');
+  const good = textField('good', '不足の解消に充てた使える数', 'number');
+  bindArrivalCounts(targets, arrived, good);
+  return [receipt, request, balance, arrived, good];
+}
+
+// 下書きはこの入力欄の中だけで保持し、割り当て先を決める選択がすべて揃ったときに復元する。
+function bindArrivalCounts(selects: HTMLSelectElement[], arrived: HTMLLabelElement, good: HTMLLabelElement) {
+  const count = arrived.querySelector('input')!;
+  const usable = good.querySelector('input')!;
+  const key = () => {
+    const values = selects.map(select => select.value);
+    return values.every(Boolean) ? JSON.stringify(values) : '';
+  };
+  const drafts = new Map<string, { arrived: string; good: string }>();
+  let previous = key();
+  count.disabled = usable.disabled = !previous;
+  const switchTarget = () => {
+    if (previous) drafts.set(previous, { arrived: count.value, good: usable.value });
+    previous = key();
+    count.disabled = usable.disabled = !previous;
+    const draft = drafts.get(previous);
+    count.value = draft?.arrived ?? '';
+    usable.value = draft?.good ?? '';
+  };
+  for (const select of selects) select.addEventListener('change', switchTarget);
+}
+
 export function supplyOps(ctx: Ctx): Record<string, UiOp> {
   const withSupply = (s: State, supply: Supply) => ({ state: { ...s, supply } });
+  const holdHint = { hint: '使える数を少なく記録しても、在庫は自動で取り分けられません。不良や確認待ちの分は「取り分ける」で記録できます。' };
   // 対象の欄の候補と保管単位の詳細の入口が同じ条件になるよう、条件は一度だけ書く。
   const lotSubject = (field: string, where: (l: Lot) => boolean): UiSubject => ({ kind: 'lot', field, accepts: (l) => l.mergedInto === null && where(l) });
   const unstaged = (l: Lot) => l.stage.kind === 'none';
@@ -270,19 +382,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
         fixSubject(form, 'project', projectKey(r.project));
       } },
       label: '受け取り',
-      fields: () => [
-        textField('newId', '新しい保管単位のID（文字列のまま保存）'),
-        ...itemFields(ctx.ledger().masters),
-        projectField(ctx.ledger().masters),
-        codeTarget(choiceField('location', '場所', placeOptions(ctx.ledger().masters)), 'location', { hold: 'location' }),
-        ...amountFields(),
-        textField('label', 'ラベル文字列（任意）'),
-        ...allocationRows.flatMap((i) => [
-          selectField(`r${i}request`, `割り当て${i}の依頼`, [['', 'なし'], ...openRequestOptions(ctx)]),
-          textField(`r${i}arrived`, `割り当て${i}の届いた数`, 'number'),
-          textField(`r${i}good`, `割り当て${i}の不足の解消に充てた使える数`, 'number'),
-        ]),
-      ],
+      fields: () => receiveFields(ctx),
       run: (s, m, v) => {
         const { basis, value } = amount(v);
         const rows = allocationRowsOf(v);
@@ -291,6 +391,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
         const units: State[] = [received];
         let supply = received.supply;
         let notice: string | undefined;
+        let needsHint = false;
         let lastRow = 0;
         // 記録された最後の操作ID。受け取りは実際に受け取った数の記録（基本ID-c）まで一組。
         let lastId = suffixed(m.eventId, 'c');
@@ -301,27 +402,32 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
             const good = quantityValue(row.good, v.step?.(`r${row.index}good`));
             supply = allocateArrival(received.ledger, supply, { ...m, eventId: suffixed(m.eventId, `a${row.index}`) }, row.requestId, { receiptLotId: v.text('newId'), arrived, good });
             units.push({ ledger: received.ledger, supply });
+            needsHint ||= good < arrived;
             lastRow = row.index;
             lastId = suffixed(m.eventId, `a${row.index}`);
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
-            notice = `受け取りは記録した。割り当ては拒否した（${row.index}行目：${reason}）。${lastRow}行目までを記録した。最後に記録した操作は${lastId}`;
+            const saved = lastRow ? `${lastRow}行目までを記録した` : '割り当ては1件も記録していません';
+            notice = `受け取りは記録した。割り当ては拒否した（${row.index}行目：${reason}）。${saved}。最後に記録した操作は${lastId}。` +
+              `保管単位「${v.text('newId')}」は再登録せず、未記録分は「受け取った現物への割り当て」で確認してください。`;
             break;
           }
         }
-        return { state: { ledger: received.ledger, supply }, units, ...(notice ? { notice } : {}) };
+        return { state: { ledger: received.ledger, supply }, units, ...(notice ? { notice } : {}), ...(needsHint ? holdHint : {}) };
       },
     },
     allocate: {
       subject: liveRequest(),
       label: '受け取った現物への割り当て',
-      fields: () => [receiptField(ctx), requestField(ctx), textField('arrived', '届いた数', 'number'), textField('good', '不足の解消に充てた使える数', 'number')],
+      fields: () => laterAllocationFields(ctx),
       run: (s, m, v) => {
         const arrived = v.text('arrived').trim();
         const good = v.text('good').trim();
         if (arrived === '') throw new Error('届いた数を入力する');
         if (good === '') throw new Error('使える数を入力する（0もある）');
-        return withSupply(s, allocateArrival(s.ledger, s.supply, m, v.text('request'), { receiptLotId: v.text('receipt'), arrived: quantityValue(arrived, v.step?.('arrived')), good: quantityValue(good, v.step?.('good')) }));
+        const arrival = { receiptLotId: v.text('receipt'), arrived: quantityValue(arrived, v.step?.('arrived')), good: quantityValue(good, v.step?.('good')) };
+        const result = withSupply(s, allocateArrival(s.ledger, s.supply, m, v.text('request'), arrival));
+        return arrival.good < arrival.arrived ? { ...result, ...holdHint } : result;
       },
     },
     receiptRevise: {
@@ -383,16 +489,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
     returnAck: {
       subject: { kind: 'event', field: 'handover', accepts: acknowledgeable },
       label: '返品の受付確認',
-      fields: () => [
-        choiceField(
-          'handover',
-          '実返却（外への引渡し）',
-          ctx
-            .ledger()
-            .history.filter(acknowledgeable)
-            .map((e) => [e.eventId, `${e.eventId}：保管単位${e.kind === 'handover' ? e.lotId : ''}から${e.kind === 'handover' ? (e.value ?? '数が不明') : ''}を${e.kind === 'handover' ? e.counterpart : ''}へ`]),
-        ),
-      ],
+      fields: () => [handoverField(ctx.ledger(), acknowledgeable)],
       run: (s, m, v) => withSupply(s, acknowledgeReturn(s.ledger, s.supply, m, v.text('handover'))),
     },
     remainder: {
@@ -406,15 +503,7 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
     },
     arrivalRevise: {
       label: '割り当ての訂正',
-      fields: () => [
-        choiceField(
-          'arrival',
-          '割り当て',
-          Object.values(ctx.supply().requests).flatMap((r) => r.arrivals.map((a): [string, string] => [arrivalKey(r.id, a.id), `${r.id}への割り当て${a.id}：到着${a.arrived}・良品${a.good}（保管単位${a.receiptLotId}${r.cancelled ? '、依頼は取消済み' : ''}）`])),
-        ),
-        textField('arrived', '訂正後の届いた数', 'number'),
-        textField('good', '訂正後の使える数', 'number'),
-      ],
+      fields: () => arrivalRevisionFields(ctx),
       run: (s, m, v) => {
         const ids = arrivalIds(v.text('arrival'));
         if (!ids) throw new Error('割り当てを選び直す');
@@ -422,13 +511,127 @@ export function supplyOps(ctx: Ctx): Record<string, UiOp> {
         const arrived = v.text('arrived').trim();
         const good = v.text('good').trim();
         if (arrived === '' || good === '') throw new Error('訂正後の届いた数と使える数を入力する');
-        return withSupply(s, reviseArrival(s.ledger, s.supply, m, requestId, arrivalId, { arrived: quantityValue(arrived, v.step?.('arrived')), good: quantityValue(good, v.step?.('good')) }));
+        const revision = { arrived: quantityValue(arrived, v.step?.('arrived')), good: quantityValue(good, v.step?.('good')) };
+        const result = withSupply(s, reviseArrival(s.ledger, s.supply, m, requestId, arrivalId, revision));
+        return revision.good < revision.arrived ? { ...result, ...holdHint } : result;
       },
     },
   };
 }
 
 const allocationRows = [1, 2, 3] as const;
+
+function receiveFields(ctx: Ctx) {
+  const {masters} = ctx.ledger();
+  const [item, unit] = itemFields(masters);
+  const project = projectField(masters);
+  const amount = amountFields();
+  return [
+    textField('newId', '新しい保管単位のID（文字列のまま保存）'),
+    item, unit, project,
+    codeTarget(choiceField('location', '場所', placeOptions(masters)), 'location', { hold: 'location' }),
+    ...amount,
+    textField('label', 'ラベル文字列（任意）'),
+    ...allocationFields(ctx, item, unit, project, amount),
+  ];
+}
+
+// 入力途中の空欄や精度外の数を0とみなさず、合計の判定だけを保留する。
+function previewCount(field: HTMLLabelElement, step: Step): number | null {
+  try { return parseScalar(field.querySelector('input')!.value.trim(), step); }
+  catch { return null; }
+}
+
+function arrivalInput(field: HTMLLabelElement, name: string, step: Step) {
+  const raw = field.querySelector('input')!.value.trim();
+  if (!raw) return null;
+  try { return quantityValue(raw, step); }
+  catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return `${name}：${error.message}`;
+  }
+}
+
+function arrivalCountWarning(arrived: number, good: number | null, step: Step) {
+  if (good === null) return null;
+  try {
+    checkArrivalCounts(arrived, good, true, step);
+    return null;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return error.message;
+  }
+}
+
+function arrivalLimit(amount: HTMLLabelElement[], step: Step, unit: string) {
+  const unknown = amount[0]!.querySelector('select')!.value === 'unknown';
+  let left = previewCount(amount[1]!, step);
+  return (count: number | null, good: number | null) => {
+    if (unknown) return '受入数が未確認のため、割り当てできません';
+    if (count === null) {
+      left = null;
+      return null;
+    }
+    const warning = arrivalCountWarning(count, good, step);
+    if (warning) return warning;
+    if (left === null) return null;
+    if (count > left) return `この行に割り当てられるのは残り${left}${unit}です。`;
+    // 使える数が未入力の行はまだ記録できないので、後続行の残りを確定しない。
+    left = good === null ? null : subtractScalar(left, count, step);
+    return null;
+  };
+}
+
+function allocationFields(ctx: Ctx, item: HTMLLabelElement, unit: HTMLLabelElement, project: HTMLLabelElement, amount: HTMLLabelElement[]) {
+  const options = openRequestOptions(ctx);
+  const rows = allocationRows.map(i => {
+    const request = selectField(`r${i}request`, `割り当て${i}の依頼`, [['', 'なし'], ...options]);
+    const arrived = textField(`r${i}arrived`, `割り当て${i}の届いた数`, 'number');
+    const good = textField(`r${i}good`, `割り当て${i}の不足の解消に充てた使える数`, 'number');
+    const select = request.querySelector('select')!;
+    bindArrivalCounts([select], arrived, good);
+    return {index:i, select, request, arrived, good};
+  });
+  const fields = rows.flatMap(row => [row.request, row.arrived, row.good]);
+  if (!options.length) {
+    for (const field of fields) field.hidden = true;
+    return fields;
+  }
+  const warning = h('p', { 'data-allocation-warning':'', 'aria-live':'polite' });
+  warning.hidden = true;
+  function refresh() {
+    warning.textContent = '';
+    warning.hidden = true;
+    const key = project.querySelector('select')!.value;
+    const itemId = item.querySelector('select')!.value;
+    const unitName = unit.querySelector('select')!.value;
+    if (!key || !itemId || !unitName) return;
+    const lot = {project:projectFromKey(key), item:itemId, unit:unitName};
+    const masters = ctx.ledger().masters;
+    const checkLimit = arrivalLimit(amount, quantityStepOf(masters, itemId, unitName), unitName);
+    function problem(row: typeof rows[number], request: Request) {
+      const step = quantityStepOf(masters, request.item, request.unit);
+      const arrived = arrivalInput(row.arrived, '届いた数', step);
+      if (typeof arrived === 'string') return arrived;
+      const good = arrivalInput(row.good, '使える数', step);
+      if (typeof good === 'string') return good;
+      return arrivalMismatch(masters, lot, request) ?? checkLimit(arrived, good);
+    }
+    for (const row of rows) {
+      const request = own(ctx.supply().requests, row.select.value);
+      if (!request) continue;
+      const reason = problem(row, request);
+      if (!reason) continue;
+      row.request.after(warning);
+      warning.textContent = `割り当て${row.index}以降は記録されません。${reason}`;
+      warning.hidden = false;
+      return;
+    }
+  }
+  for (const control of [item, unit, project, ...amount, ...rows.map(row => row.select)]) control.addEventListener('change', refresh);
+  for (const field of [amount[1]!, ...rows.flatMap(row => [row.arrived, row.good])]) field.addEventListener('input', refresh);
+  return [...fields, warning];
+}
 
 const lotChoice = (ctx: Ctx, name: string, label: string, where: (lot: Lot) => boolean) =>
   codeTarget(choiceField(
@@ -439,10 +642,10 @@ const lotChoice = (ctx: Ctx, name: string, label: string, where: (lot: Lot) => b
       .map((l): [string, string] => [l.id, `${l.id}（品目${itemRef(ctx.ledger().masters, l.item)}・${locationRef(ctx.ledger().masters, l.location)}・${projectText(ctx.ledger().masters, l.project)}・${quantityText(l.quantity, l.unit)}）`]),
   ), 'lot');
 
-const openRequestOptions = (ctx: Ctx): [string, string][] =>
+const openRequestOptions = (ctx: Ctx) =>
   Object.values(ctx.supply().requests)
     .filter((r) => r.cancelled === null)
-    .map((r) => [r.id, requestLabel(ctx.ledger().masters, r)]);
+    .map((r) => requestOption(ctx.ledger().masters, r));
 
 // 使わない行は全部を空にする。依頼を選ばずに数だけ入れた行を、黙って捨てない。
 function allocationRowsOf(v: Values): { index: number; requestId: string; arrived: string; good: string }[] {
@@ -588,6 +791,7 @@ function groupText(m: Masters, key: GroupKey): string {
 
 // 不足・依頼の欄。案件・用途・品目・単位ごとに、必要な数・手元・不足・手配対象数・依頼の未着・納期・中断を別々の文で示す。
 export type RequestRows = {
+  forecastHint?: import('./supply-forecast.ts').ForecastHint;
   ops: Readonly<Record<string, UiOp>>;
   selected: string;
   select: (id: string, focus: string) => void;
@@ -605,7 +809,8 @@ function selectedRequestPanel(ctx: Ctx, rows: RequestRows): HTMLElement[] {
   const requests = ctx.supply().requests, all = Object.values(requests);
   const current = own(requests, rows.selected) ?? all[0];
   if (current === undefined) return [];
-  const choice = selectField('selected-request', '対象', all.map((r) => [r.id, `${requestLabel(ctx.ledger().masters, r)}${r.cancelled ? '（取消済み）' : ''}`]), current.id);
+  const masters = ctx.ledger().masters;
+  const choice = selectField('selected-request', '対象', all.map((r) => [r.id, requestChoice(masters, r)]), current.id);
   choice.querySelector('select')!.id = 'selected-request';
   choice.addEventListener('change', (event) => { if (event.target instanceof HTMLSelectElement) rows.select(event.target.value, 'selected-request'); });
   const actions = Object.entries(rows.ops).filter(([, op]) => op.subject?.kind === 'request' && op.subject.accepts(current));
@@ -617,6 +822,16 @@ function selectedRequestPanel(ctx: Ctx, rows: RequestRows): HTMLElement[] {
       ...primary.flatMap((key) => actions.filter(([candidate]) => candidate === key)).map(actionButton),
       otherOperations(actions.filter(([key]) => !primary.includes(key)).map(actionButton)))]),
   ];
+}
+
+function ackGuidance(ledger: Ledger, handoverId: string): string {
+  const handover = ledger.history.find(e => e.eventId === handoverId);
+  const detail = handover ? handoverText(ledger, handover) + '。' : '';
+  const cancellation = voidOf(ledger, handoverId);
+  if (cancellation?.kind === 'void') {
+    return detail + `取消理由と相手の受付記録を照合してください。取消理由「${cancellation.reason}」`;
+  }
+  return detail + '引渡しの日時を元に戻して確かめる';
 }
 
 export function renderSupply(ctx: Ctx, rows?: RequestRows): void {
@@ -666,12 +881,12 @@ export function renderSupply(ctx: Ctx, rows?: RequestRows): void {
     }
     const requestAt = new Map<number, string>();
     for (const r of Object.values(supply.requests).filter((x) => sameProject(x.project, key.project) && x.item === key.item && x.unit === key.unit)) {
-      const { arrived, outstanding } = requestProgressOf(ledger.masters, r);
       requestAt.set(lines.length, r.id);
       lines.push(
         r.cancelled
           ? `依頼 ${r.id}：取消済み（理由「${r.cancelled.reason}」）。${r.quantity}${r.unit}・${r.vendor}`
-          : `依頼 ${r.id}：${r.quantity}${r.unit}・${r.vendor}・依頼日${r.requestedOn}・${replyText(r.reply)}・${r.orderConfirmedBy ? '注文の確定済み' : '注文の確定なし'}・到着${arrived}${r.unit}・未着${outstanding}${r.unit}・納期：${requestDateText(r, summary, dateStatusOf(supply, ledger.masters, r.id, asOf))}`,
+          : `依頼 ${r.id}：${r.quantity}${r.unit}・${r.vendor}・依頼日${r.requestedOn}・${replyText(r.reply)}・${r.orderConfirmedBy ? '注文の確定済み' : '注文の確定なし'}・${requestProgressText(ledger, r,
+            requestDateText(r, summary, dateStatusOf(supply, ledger.masters, r.id, asOf)))}`,
       );
     }
     for (const s of stops) lines.push(stopLineText(ledger.masters, s));
@@ -680,6 +895,7 @@ export function renderSupply(ctx: Ctx, rows?: RequestRows): void {
         'article',
         { class: 'group', 'data-group': `${key.project.kind === 'case' ? key.project.id : key.project.kind}/${key.item}/${key.unit}` },
         h('h3', {}, groupText(ledger.masters, key)),
+        key.project.kind === 'case' && rows?.forecastHint?.(key),
         h('ul', { 'aria-label': `${groupText(ledger.masters, key)}の状況` }, ...lines.map((text, i) => {
           const props = attention.test(text) ? { class: 'warn' } : {}, id = requestAt.get(i);
           if (id === undefined || rows === undefined) return h('li', props, text);
@@ -697,7 +913,8 @@ export function renderSupply(ctx: Ctx, rows?: RequestRows): void {
       h(
         'ul',
         { 'aria-label': '食い違いのある受領確認' },
-        ...stale.map((s) => h('li', { class: 'warn', 'data-ack': s.ackEventId }, `食い違い：受領確認${s.ackEventId}（引渡し${s.handoverEventId}）：${s.reason}。引渡しの日時を元に戻して確かめる`)),
+        ...stale.map((s) => h('li', { class: 'warn', 'data-ack': s.ackEventId },
+          `食い違い：受領確認${s.ackEventId}（引渡し${s.handoverEventId}）：${s.reason}。`, ackGuidance(ledger, s.handoverEventId))),
       ),
     );
   }
