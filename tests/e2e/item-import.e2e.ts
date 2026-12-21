@@ -17,6 +17,38 @@ async function openImport(page: Page): Promise<void> {
 const choose = (page: Page, file: ReturnType<typeof csv>) => page.locator('#input [name=itemImportFile]').setInputFiles(file);
 const preview = (page: Page) => page.locator('#input [aria-live=polite]');
 
+test('品目のひな形はExcelとCSVの見出しだけをコピーし、選択済みの一覧を保つ', async ({page}) => {
+  await page.setViewportSize({width:390,height:800});
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {value:{
+    writeText: async (text:string) => { document.body.dataset['copied'] = text; },
+  }}));
+  await openImport(page);
+  const guide = page.getByRole('region',{name:'品目のひな形'});
+  await expect(guide).toContainText('品番・コード',{timeout:1200});
+  await expect(guide).toContainText('名称');
+  await expect(guide).toContainText('単位');
+  await guide.getByRole('button',{name:'Excel用の見出しをコピー'}).press('Enter');
+  await expect(page.locator('body')).toHaveAttribute('data-copied','品番・コード\t呼び名\t単位');
+  await choose(page,csv('items.csv',good));
+  await expect(preview(page)).toContainText('登録できる2行');
+  await guide.getByRole('button',{name:'CSV用の見出しをコピー'}).click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied','品番・コード,呼び名,単位');
+  await expect(preview(page)).toContainText('登録できる2行');
+  expect(await guide.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+});
+
+test('品目のひな形はコピー禁止でも見出しを手動で選択できる', async ({page}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator,'clipboard',{value:undefined}));
+  await openImport(page);
+  const copy=page.getByRole('button',{name:'Excel用の見出しをコピー'});
+  await expect(copy).toBeVisible({timeout:1200});
+  await copy.click();
+  const field=page.getByLabel('手動コピー用の見出し');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('品番・コード\t呼び名\t単位');
+  expect(await field.evaluate((el:HTMLInputElement)=>el.selectionStart===0 && el.selectionEnd===el.value.length)).toBe(true);
+});
+
 test('別ファイルの取り込みには再選択後の担当者を記録する', async ({ page }) => {
   await openImport(page);
   const submit = page.getByRole('form', { name: '操作の入力' }).getByRole('button', { name: '記録する' });

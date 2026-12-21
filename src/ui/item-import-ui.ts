@@ -1,4 +1,5 @@
-import { itemImportOf, registerImportedItems, type ImportTable, type ItemImportPreview, type ItemImportRefusal } from '../domain/item-import.ts';
+import { itemImportMaxRows, itemImportOf, registerImportedItems, type ImportTable, type ItemImportPreview, type ItemImportRefusal } from '../domain/item-import.ts';
+import { itemImportHeaders } from '../domain/item-import-headers.ts';
 import type { Meta } from '../domain/ledger.ts';
 import type { Masters } from '../domain/masters.ts';
 import { h } from './dom.ts';
@@ -8,7 +9,41 @@ import type { Ctx, State, UiOp } from './supply-ui.ts';
 type Result = ItemImportPreview | ItemImportRefusal;
 type Current = { fileName: string; table: ImportTable | null; result: Result };
 
-const guidance = '1行目に見出し：呼び名（必須）・単位（必須）・品番・コード（任意）・最小単位（任意）。単位が複数なら「、」で区切る。最小単位は単位と同じ順に1か0.1（空なら1）。CSVはUTF-8。品目の行は500行まで。在庫は取り込まない。';
+function headerButton(format: 'Excel' | 'CSV', feedback: HTMLElement): HTMLButtonElement {
+  const excel = format === 'Excel';
+  const { code, name, units } = itemImportHeaders;
+  const text = [code, name, units].join(excel ? '\t' : ',');
+  const button = h('button', { type: 'button' }, format + '用の見出しをコピー');
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      feedback.replaceChildren(excel ? 'コピーしました。ExcelのA1に貼り付けてください。' : 'コピーしました。CSVの1行目に貼り付けてください。');
+    } catch {
+      const field = h('input', { readonly: '', 'aria-label': '手動コピー用の見出し', value: text });
+      feedback.replaceChildren('自動コピーできません。選択した見出しをコピーしてください。', field);
+      field.select();
+    }
+  });
+  return button;
+}
+
+function importGuide(): HTMLElement {
+  const feedback = h('div', { 'aria-live': 'assertive' });
+  const { code, name, units, steps } = itemImportHeaders;
+  return h('section', { class: 'import-guide', 'aria-label': '品目のひな形' },
+    h('strong', {}, '品目のひな形'),
+    h('div', {}, '1行目に見出しを入れ、2行目から1行に1品目ずつ並べます。'),
+    h('dl', {},
+      h('dt', {}, 'A列　' + code), h('dd', {}, '品目ID（任意）　例 0012'),
+      h('dt', {}, 'B列　' + name), h('dd', {}, '名称（必須）　例 六角ナット'),
+      h('dt', {}, 'C列　' + units), h('dd', {}, '数え方（必須）　例 個')),
+    h('div', { class: 'import-copy' }, headerButton('Excel', feedback), headerButton('CSV', feedback)),
+    feedback,
+    h('div', {}, `Excelは先頭のシート、CSVはUTF-8。最大${itemImportMaxRows}行。在庫数は取り込みません。`),
+    h('details', {}, h('summary', {}, 'IDの先頭の0・複数の単位・最小単位'),
+      h('p', {}, 'Excelで先頭の0を残すには、入力前にA列の表示形式を「文字列」にします。'),
+      h('p', {}, `単位が複数なら「個、袋」のように区切ります。D列「${steps}」（任意）には単位と同じ順に1か0.1を並べます。例「m、個」なら「0.1、1」。省略するとすべて1です。`)));
+}
 
 // 選んだ順の番号で、読み込み中に選び直された古い結果を捨てる。DOMを持たず、画面は結果を描くだけにする。
 export function itemImportSession(readXlsx: ReadXlsx, masters: () => Masters) {
@@ -120,7 +155,7 @@ export function itemImportOps(ctx: Ctx, readXlsx: ReadXlsx): Record<'masterItemI
           preview.replaceChildren();
           setImportSubmit(input);
         });
-        return [h('p', {}, guidance), h('label', {}, '取り込むファイル（.xlsx・.csv）', input), cancel, preview];
+        return [importGuide(), h('label', {}, '取り込むファイル（.xlsx・.csv）', input), cancel, preview];
       },
       run: (s, m) => session.run(s, m),
     },

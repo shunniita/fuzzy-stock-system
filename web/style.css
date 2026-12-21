@@ -117,6 +117,13 @@ button:active { color: var(--accent-dark); background: #dee2e5; }
 button:disabled { cursor: default; }
 #input button[type="submit"] { color: #fff; background: var(--accent); border: 1px solid var(--accent); min-height: 40px; margin-top: 8px; font-weight: 700; }
 #input button[type="submit"]:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+.import-guide { padding: 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .875rem; line-height: 1.6; }
+.import-guide dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0; }
+.import-guide dt { font-weight: 600; }
+.import-guide dd { margin: 0; }
+.import-copy { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.import-guide summary { color: var(--accent); cursor: pointer; }
+.import-guide input { width: 100%; }
 button.link { background: none; border: none; border-radius: 2px; min-height: auto; padding: 0; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; font: inherit; color: var(--accent-dark); }
 button.link:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
